@@ -20,6 +20,12 @@ final class HUDController {
 
     fileprivate static let horizontalSize = NSSize(width: 292, height: 72)
     fileprivate static let verticalSize = NSSize(width: 58, height: 220)
+    fileprivate static let glassMargin: CGFloat = 12
+
+    private static func windowSize(for surface: NSSize) -> NSSize {
+        NSSize(width: surface.width + glassMargin * 2,
+               height: surface.height + glassMargin * 2)
+    }
 
     static func draggedValue(from start: Float, translation: CGFloat, travel: CGFloat) -> Float {
         guard travel > 0 else { return start }
@@ -37,14 +43,14 @@ final class HUDController {
         self.store = store
         self.controller = controller
         window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.horizontalSize),
+            contentRect: NSRect(origin: .zero, size: Self.windowSize(for: Self.horizontalSize)),
             styleMask: .borderless,
             backing: .buffered,
             defer: false
         )
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.hasShadow = true
+        window.hasShadow = false
         window.ignoresMouseEvents = false
         window.acceptsMouseMovedEvents = true
         window.level = .popUpMenu
@@ -75,7 +81,8 @@ final class HUDController {
             let screen = Self.screen(for: id)
             let bounds = DisplayManager.bounds(id)
             let horizontal = position == .top || position == .topRight
-            let size = horizontal ? Self.horizontalSize : Self.verticalSize
+            let surfaceSize = horizontal ? Self.horizontalSize : Self.verticalSize
+            let size = Self.windowSize(for: surfaceSize)
 
             if horizontal, let screen {
                 let safe = screen.visibleFrame
@@ -85,8 +92,8 @@ final class HUDController {
                 let safeTop = min(safe.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
                 let x = position == .top
                     ? safe.midX - size.width / 2
-                    : safe.maxX - size.width - 16
-                let y = safeTop - size.height - 12
+                    : safe.maxX - size.width - 4
+                let y = safeTop - size.height
                 window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height),
                                 display: true)
                 showWindow()
@@ -98,13 +105,13 @@ final class HUDController {
             let cgOrigin: CGPoint
             switch position {
             case .top:
-                cgOrigin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.minY + 12)
+                cgOrigin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.minY)
             case .topRight:
-                cgOrigin = CGPoint(x: bounds.maxX - size.width - 16, y: bounds.minY + 12)
+                cgOrigin = CGPoint(x: bounds.maxX - size.width - 4, y: bounds.minY)
             case .left:
-                cgOrigin = CGPoint(x: bounds.minX + 12, y: bounds.midY - size.height / 2)
+                cgOrigin = CGPoint(x: bounds.minX, y: bounds.midY - size.height / 2)
             case .right:
-                cgOrigin = CGPoint(x: bounds.maxX - size.width - 12, y: bounds.midY - size.height / 2)
+                cgOrigin = CGPoint(x: bounds.maxX - size.width, y: bounds.midY - size.height / 2)
             }
             let appKitY = primaryHeight - (cgOrigin.y + size.height)
             window.setFrame(
@@ -255,6 +262,7 @@ private struct HUDView: View {
             @unknown default: break
             }
         }
+        .padding(HUDController.glassMargin)
     }
 
     private var dragGesture: some Gesture {
@@ -321,8 +329,7 @@ private extension View {
     @ViewBuilder
     func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
-            glassEffect(.clear.interactive(), in: hudShape)
-                .background(.black.opacity(0.3), in: hudShape)
+            glassEffect(.regular.interactive(), in: hudShape)
         } else {
             background(hudShape.fill(.ultraThinMaterial))
                 .overlay(hudShape
@@ -331,7 +338,5 @@ private extension View {
         }
     }
 
-    private var hudShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 26, style: .continuous)
-    }
+    private var hudShape: Capsule { Capsule() }
 }
