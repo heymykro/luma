@@ -202,8 +202,9 @@ extension Color {
     static let inkOnWarm = Color(red: 0.16, green: 0.08, blue: 0.0)
 }
 
-/// Premium Control Center-style popover: brand header, grouped cards,
-/// warm-accented segmented controls, refined sliders.
+/// A compact native macOS popover. Standard controls inherit the user's
+/// appearance and accessibility settings; the brightness track stays custom
+/// because it also represents Luma's mixed-display state.
 struct PopoverView: View {
     @ObservedObject var model: AppModel
 
@@ -287,6 +288,7 @@ struct PopoverView: View {
         }
         .padding(10)
         .frame(width: 304)
+        .tint(.warm)
     }
 
     // MARK: - Pieces
@@ -294,9 +296,9 @@ struct PopoverView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "sun.horizon.fill")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom))
-            Text("Luma").font(.system(size: 15, weight: .bold)).foregroundStyle(.primary)
+            Text("Luma").font(.headline.weight(.bold)).foregroundStyle(.primary)
             if model.isPrerelease {
                 Text("BETA")
                     .font(.system(size: 8.5, weight: .heavy)).tracking(0.6)
@@ -306,7 +308,8 @@ struct PopoverView: View {
             }
             Spacer()
             Text("\(model.displays.count) display\(model.displays.count == 1 ? "" : "s")")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.primary.opacity(0.55))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             settingsMenu
         }
         .padding(.horizontal, 2)
@@ -338,8 +341,8 @@ struct PopoverView: View {
             Button("Quit Luma") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "gearshape.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.primary.opacity(0.55))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -352,18 +355,18 @@ struct PopoverView: View {
     private var footer: some View {
         HStack(spacing: 6) {
             Text("Version \(model.versionDisplay)")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.5))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
             Spacer()
             Button("What's new") { NSWorkspace.shared.open(Updater.changelogPage) }
                 .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(Color.warm.opacity(0.85))
         }
         .padding(.horizontal, 3)
     }
 
-    private var divider: some View { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1) }
+    private var divider: some View { Divider() }
 
     /// Drawn in Luma's own hand (a sunless horizon) and naming the actual fix,
     /// instead of the old dead-end "No controllable displays found."
@@ -373,35 +376,33 @@ struct PopoverView: View {
         let failing = model.displays.filter(\.writeFailed)
         VStack(spacing: 5) {
             Image(systemName: "sun.horizon")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(Color.primary.opacity(0.35))
+                .font(.title2.weight(.light))
+                .foregroundStyle(.tertiary)
             if model.displays.isEmpty {
                 Text("Looking for displays…")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.9))
+                    .font(.subheadline.weight(.semibold))
                 Text("Scanning DDC over I²C. This can take a moment on Apple Silicon.")
-                    .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.55))
+                    .font(.caption).foregroundStyle(.secondary)
             } else if excludedCount == model.displays.count {
                 Text("Every display is excluded")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.9))
+                    .font(.subheadline.weight(.semibold))
                 Text("Keys and sliders have nothing to touch. Un-exclude one from the tray menu (right-click the icon).")
-                    .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.55))
+                    .font(.caption).foregroundStyle(.secondary)
             } else if !failing.isEmpty {
                 Text("This monitor won't answer")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.9))
+                    .font(.subheadline.weight(.semibold))
                 Text("DDC/CI may be off in its on-screen menu, or it's behind a DisplayLink dock.")
-                    .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.55))
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("No controllable displays")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.9))
+                    .font(.subheadline.weight(.semibold))
                 Text("Nothing here responds to brightness control yet.")
-                    .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.55))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Button(action: { model.controller.scheduleRescan() }) {
-                Text("Reconnect").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.inkOnWarm)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(Capsule().fill(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom)))
-            }
-            .buttonStyle(.plain)
+            Button("Reconnect") { model.controller.scheduleRescan() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(.warm)
             .padding(.top, 3)
         }
         .multilineTextAlignment(.center)
@@ -414,18 +415,16 @@ struct PopoverView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Brightness for every display.")
-                .font(.system(size: 13.5, weight: .bold)).foregroundStyle(.primary)
+                .font(.subheadline.weight(.bold))
             Text(model.axTrusted
                  ? "You're set. Press a brightness key — every screen moves, and a HUD confirms it."
                  : "Drag a slider to try it now. To use your brightness keys, grant Accessibility below.")
-                .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.72))
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action: { model.updateSettings { $0.hasOnboarded = true } }) {
-                Text("Got it").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.inkOnWarm)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(Capsule().fill(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom)))
-            }
-            .buttonStyle(.plain)
+            Button("Got it") { model.updateSettings { $0.hasOnboarded = true } }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(.warm)
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -437,17 +436,17 @@ struct PopoverView: View {
     private var axBanner: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Enable keyboard keys")
-                .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.primary)
+                .font(.subheadline.weight(.semibold))
             Text("Luma needs Accessibility to intercept brightness keys.")
-                .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             // User-initiated prompt() (main thread) reliably registers Luma in
             // the list and shows the dialog; openSystemSettings is the fallback.
-            Button(action: { if !Accessibility.prompt() { Accessibility.openSystemSettings() } }) {
-                Text("Grant Access…").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.inkOnWarm)
-                    .padding(.horizontal, 11).padding(.vertical, 4)
-                    .background(Capsule().fill(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom)))
+            Button("Grant Access…") {
+                if !Accessibility.prompt() { Accessibility.openSystemSettings() }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(.warm)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
@@ -463,15 +462,15 @@ struct PopoverView: View {
             Toggle(isOn: Binding(get: { warmth.enabled }, set: { model.setWarmEnabled($0) })) {
                 HStack(spacing: 7) {
                     Image(systemName: warmth.enabled ? "sunset.fill" : "sunset")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(warmth.enabled ? Color.warm : Color.primary.opacity(0.55))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(warmth.enabled ? Color.warm : Color.secondary)
                         .frame(width: 14)
-                    Text("Warmth").font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.92))
+                    Text("Warmth").font(.subheadline.weight(.semibold))
                 }
             }
-            .toggleStyle(WarmToggle())
-            .panelRowHover()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.warm)
 
             Group {
                 if warmth.enabled {
@@ -480,15 +479,14 @@ struct PopoverView: View {
                             HStack {
                                 Spacer()
                                 Text("\(Int((model.warmStrength * 100).rounded()))%  ·  \(NightShift.kelvin(for: model.warmStrength))K")
-                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Color.primary.opacity(0.6))
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
                             BrightnessSlider(value: model.warmStrength, tint: .warmth,
                                              label: "Warmth", highlighted: warmth.isWarm) {
                                 model.setWarmStrength($0)
                             }
                         }
-                        .panelRowHover()
 
                         labeledSegment("SCHEDULE", selection: warmth.mode,
                             options: [(NightShift.Mode.manual, "None"),
@@ -534,8 +532,8 @@ struct PopoverView: View {
                            onChange: @escaping (NightShift.Time) -> Void) -> some View {
         let minutes = Array(Set(stride(from: 0, to: 60, by: 5)).union([time.minute])).sorted()
         return VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 10, weight: .bold)).tracking(0.5)
-                .foregroundStyle(Color.primary.opacity(0.55))
+            Text(label).font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
                 .fixedSize()
             HStack(spacing: 3) {
                 Picker("Hour", selection: Binding(
@@ -553,7 +551,7 @@ struct PopoverView: View {
                 .accessibilityLabel(Text("\(label) hour"))
 
                 Text(":")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(.caption.weight(.semibold).monospacedDigit())
 
                 Picker("Minute", selection: Binding(
                     get: { time.minute },
@@ -576,7 +574,7 @@ struct PopoverView: View {
 
     private func scheduleNote(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.58))
+            .font(.caption).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -585,141 +583,51 @@ struct PopoverView: View {
                            onChange: @escaping (Float) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(0.55)).frame(width: 14)
-                Text(label).font(.system(size: 12.5, weight: bold ? .bold : .semibold))
-                    .foregroundStyle(Color.primary.opacity(bold ? 1 : 0.92)).lineLimit(1)
+                Image(systemName: icon).font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary).frame(width: 14)
+                Text(label).font(.subheadline.weight(bold ? .bold : .semibold))
+                    .lineLimit(1)
                 Spacer()
                 Text(mixed ? "Mixed" : "\(Int((value * 100).rounded()))%")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
             BrightnessSlider(value: value, label: "\(label) brightness",
                              mixed: mixed, onChange: onChange)
         }
-        .panelRowHover()
     }
 
     private func labeledSegment<T: Hashable>(_ label: String, selection: T,
         options: [(T, String)], onPick: @escaping (T) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.system(size: 10, weight: .bold)).tracking(0.6)
-                .foregroundStyle(Color.primary.opacity(0.55))
-            SegmentedPicker(label: label, options: options, selection: selection, onPick: onPick)
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Picker(label, selection: Binding(get: { selection }, set: onPick)) {
+                ForEach(options, id: \.0) { option in
+                    Text(option.1).tag(option.0)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.small)
         }
-        .panelRowHover()
     }
 
     private func toggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            Text(label).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.primary.opacity(0.92))
-        }
-        .toggleStyle(WarmToggle())
-        .panelRowHover()
+        Toggle(label, isOn: isOn)
+            .font(.subheadline.weight(.medium))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(.warm)
     }
 
     @ViewBuilder
     private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) { content() }
-            .padding(9)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
-    }
-}
-
-private extension View {
-    func panelRowHover() -> some View { modifier(PanelRowHover()) }
-}
-
-private struct PanelRowHover: ViewModifier {
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        content
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(isHovered ? 0.055 : 0))
-                    .padding(.horizontal, -5)
-                    .padding(.vertical, -3)
-            )
-            .onHover { isHovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovered)
-    }
-}
-
-/// Warm-accented segmented control (replaces the stock grey Picker).
-/// Switch that carries the same warm gradient as a selected segment when on,
-/// and a plainly neutral track when off.
-///
-/// The stock `.switch` style with `.tint(.warm)` left the two states reading
-/// almost alike against this panel: macOS applies the tint unevenly and the
-/// off track sat at a similar weight, so "on" was easy to misread at a glance.
-private struct WarmToggle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
-            configuration.label
-            Spacer(minLength: 6)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(configuration.isOn
-                          ? AnyShapeStyle(LinearGradient(colors: [.warmHot, .warm],
-                                                         startPoint: .top, endPoint: .bottom))
-                          : AnyShapeStyle(Color.primary.opacity(0.10)))
-                    .overlay(Capsule().strokeBorder(
-                        Color.primary.opacity(configuration.isOn ? 0 : 0.09), lineWidth: 1))
-                    .shadow(color: configuration.isOn ? .warm.opacity(0.32) : .clear, radius: 4, y: 1)
-                    .frame(width: 34, height: 19)
-                    .animation(.easeOut(duration: 0.16), value: configuration.isOn)
-                Circle()
-                    .fill(.white)
-                    .frame(width: 15, height: 15)
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
-                    .offset(x: configuration.isOn ? 17 : 2)
-                    .animation(.easeOut(duration: 0.16), value: configuration.isOn)
-            }
-            .frame(width: 34, height: 19)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // Whole row is the hit target, label included: a 34pt pill is a small
-        // thing to ask someone to hit, and the words next to it look clickable.
-        .contentShape(Rectangle())
-        .onTapGesture { configuration.$isOn.wrappedValue.toggle() }
-    }
-}
-
-private struct SegmentedPicker<T: Hashable>: View {
-    let label: String
-    let options: [(T, String)]
-    let selection: T
-    let onPick: (T) -> Void
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.0) { option in
-                let selected = option.0 == selection
-                Button { onPick(option.0) } label: {
-                    Text(option.1)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(selected ? Color.inkOnWarm : Color.primary.opacity(0.62))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(selected ? AnyShapeStyle(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom))
-                                                : AnyShapeStyle(Color.clear))
-                                .shadow(color: selected ? .warm.opacity(0.3) : .clear, radius: 4, y: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel(Text("\(label): \(option.1)"))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
-        .animation(.easeOut(duration: 0.15), value: selection)
     }
 }
 
@@ -752,10 +660,10 @@ private struct BrightnessSlider: View {
             let fillWidth = position * travel + knobSize
 
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+                Capsule().fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                 ZStack {
-                    Capsule().fill(Color.gray.opacity(0.48))
+                    Capsule().fill(Color(nsColor: .disabledControlTextColor).opacity(0.55))
                         .opacity(active ? 0 : 1)
                         .animation(.easeInOut(duration: 0.22), value: active)
                     Capsule().fill(LinearGradient(colors: [.warmHot, .warm],
@@ -767,15 +675,14 @@ private struct BrightnessSlider: View {
                 // must snap to its value while only the fill colour cross-fades.
                 .frame(width: fillWidth)
                 Image(systemName: tint.glyph)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(active ? Color.inkOnWarm.opacity(0.75) : Color.primary.opacity(0.58))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(active ? Color.inkOnWarm.opacity(0.75) : Color.secondary)
                     .padding(.leading, 7)
                 Circle()
-                    .fill(Color.white)
+                    .fill(Color(nsColor: .controlColor))
                     .overlay(Circle().strokeBorder(
-                        active ? Color.black.opacity(0.16) : Color.primary.opacity(0.22),
-                        lineWidth: 1))
-                    .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                        Color(nsColor: .separatorColor), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
                     .frame(width: knobSize, height: knobSize)
                     .offset(x: position * travel)
             }
