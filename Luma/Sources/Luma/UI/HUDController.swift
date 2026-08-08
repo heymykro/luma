@@ -193,8 +193,9 @@ private struct HUDView: View {
             let full = vertical ? geo.size.height : geo.size.width
             let fill = max(7, full * CGFloat(model.value))
             ZStack(alignment: vertical ? .bottom : .leading) {
-                Capsule().fill(foreground.opacity(0.22))
-                Capsule().fill(foreground)
+                Capsule().fill(Color.white.opacity(0.26))
+                Capsule().fill(Color.white)
+                    .shadow(color: .black.opacity(0.18), radius: 0.5)
                     .frame(width: vertical ? nil : fill, height: vertical ? fill : nil)
             }
         }
