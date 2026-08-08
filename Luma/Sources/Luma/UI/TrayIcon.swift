@@ -5,8 +5,8 @@ import os
 /// The live menu bar mark: a half-sun on a horizon whose ray count tracks
 /// brightness (3 rays dim → 7 bright). At 0% the sun sets and a moon rises;
 /// paused shows a bare half-disc. Drawn as a template so macOS tints it for
-/// light/dark menu bars. StatusItemController animates ray count between the
-/// discrete states; the settled states are cached.
+/// light/dark menu bars. AppDelegate animates ray count between the discrete
+/// states; the settled states are cached.
 enum TrayIcon {
     enum Mode: Equatable { case sun, moon, bare }
 

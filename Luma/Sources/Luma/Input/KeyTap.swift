@@ -188,10 +188,9 @@ final class KeyTap {
         }
 
         // Scrolling over the tray icon adjusts brightness. Passed through
-        // (the menu bar doesn't scroll anyway); overTray is set by a tracking
-        // area on the status button — but exits aren't reliably delivered
-        // (menu tracking swallows them), so verify the pointer really is in a
-        // menu-bar strip and self-heal if not.
+        // (the menu bar doesn't scroll anyway). MenuBarExtra's label hover
+        // owns the flag, but menu tracking can swallow its exit event, so
+        // verify the pointer is still in the menu-bar strip and self-heal.
         if type == .scrollWheel, store.overTray.get() {
             if !DisplayManager.pointInMenuBar(event.location) {
                 store.overTray.set(false)

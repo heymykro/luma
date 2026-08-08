@@ -1,10 +1,36 @@
+import AppKit
 import SwiftUI
+
+func promptForProfileName() -> String? {
+    let alert = NSAlert()
+    alert.messageText = "Save Profile"
+    alert.informativeText = "Name this set of brightness levels."
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+    field.placeholderString = "Day"
+    alert.accessoryView = field
+    NSApp.activate(ignoringOtherApps: true)
+    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty else { return nil }
+    if ProfileStore.load().profiles[name] != nil {
+        let replace = NSAlert()
+        replace.messageText = "Replace “\(name)”?"
+        replace.informativeText = "A profile with this name already exists."
+        replace.addButton(withTitle: "Replace")
+        replace.addButton(withTitle: "Cancel")
+        guard replace.runModal() == .alertFirstButtonReturn else { return nil }
+    }
+    return name
+}
 
 /// Main-actor mirror of the Store for SwiftUI. The engine mutates the Store
 /// from its own threads; `refresh()` re-reads it (wired to Store.onChange).
 final class AppModel: ObservableObject {
     @Published var displays: [DisplayInfo] = []
     @Published var settings = Settings()
+    @Published var paused = false
     @Published var axTrusted = true
     @Published var launchAtLogin = false
     /// nil when CoreBrightness isn't there to drive, which hides the card.
@@ -15,7 +41,7 @@ final class AppModel: ObservableObject {
     fileprivate(set) var controller: BrightnessController
     private let store: Store
     private var lastMasterValue: Float?
-    /// Called after a popover-initiated brightness change so the menu bar
+    /// Called after a panel-initiated brightness change so the menu bar
     /// icon can redraw (the engine paths go through Store.onChange instead).
     var onAdjust: (() -> Void)?
 
@@ -32,6 +58,7 @@ final class AppModel: ObservableObject {
     func refresh() {
         displays = store.displays.get()
         settings = store.settings.get()
+        paused = store.paused.get()
         if !active.isEmpty, lastMasterValue == nil || !masterMixed {
             lastMasterValue = masterValue
         }
@@ -66,9 +93,20 @@ final class AppModel: ObservableObject {
     func updateSettings(_ mutate: (inout Settings) -> Void) {
         var copy = settings
         mutate(&copy)
-        // Exclusions are tray-owned; never let the popover revert them.
+        // Exclusions can change independently through the display menu.
         copy.excluded = store.settings.get().excluded
         store.updateSettings(copy)
+    }
+
+    func setPaused(_ on: Bool) {
+        paused = on
+        store.paused.set(on)
+        store.notifyChanged()
+    }
+
+    func setDisplay(id: CGDirectDisplayID, included: Bool) {
+        controller.setExcluded(id: id, excluded: !included)
+        refresh()
     }
 
     // MARK: - Warmth (Night Shift)
@@ -202,7 +240,7 @@ extension Color {
     static let inkOnWarm = Color(red: 0.16, green: 0.08, blue: 0.0)
 }
 
-/// A compact native macOS popover. Standard controls inherit the user's
+/// A compact native macOS menu-bar panel. Standard controls inherit the user's
 /// appearance and accessibility settings; the brightness track stays custom
 /// because it also represents Luma's mixed-display state.
 struct PopoverView: View {
@@ -231,6 +269,7 @@ struct PopoverView: View {
                 .tint(.warm)
                 .accentColor(.warm)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxHeight: model.panelMaxHeight)
     }
 
@@ -434,9 +473,26 @@ struct PopoverView: View {
 
     /// Everything that doesn't earn a permanent row in the panel: profiles,
     /// maintenance, links, quit. Keeps the popover about brightness while
-    /// still making the rest reachable without hunting for a right-click.
+    /// still making the rest reachable without crowding the main controls.
     private var settingsMenu: some View {
         Menu {
+            if !model.displays.isEmpty {
+                Section("Displays") {
+                    ForEach(model.displays) { display in
+                        Toggle(display.name, isOn: Binding(
+                            get: { !display.excluded },
+                            set: { model.setDisplay(id: display.id, included: $0) }
+                        ))
+                        .disabled(display.uuid == nil)
+                    }
+                }
+                Divider()
+            }
+            Toggle("Pause Luma", isOn: Binding(
+                get: { model.paused },
+                set: { model.setPaused($0) }
+            ))
+            Divider()
             Section("Profiles") {
                 ForEach(model.profileNames, id: \.self) { name in
                     Menu(name) {
@@ -503,7 +559,7 @@ struct PopoverView: View {
             } else if excludedCount == model.displays.count {
                 Text("Every display is excluded")
                     .font(.subheadline.weight(.semibold))
-                Text("Keys and sliders have nothing to touch. Un-exclude one from the tray menu (right-click the icon).")
+                Text("Keys and sliders have nothing to touch. Re-enable a display from the gear menu.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if !failing.isEmpty {
                 Text("This monitor won't answer")

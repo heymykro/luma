@@ -76,7 +76,7 @@ final class Store: @unchecked Sendable {
 
     // MARK: - Settings
 
-    /// Single path for settings changes (popover + tray): persists, mirrors
+    /// Single path for settings changes (panel + config): persists, mirrors
     /// the tap-thread flags, and syncs exclusion marks into the display list.
     func updateSettings(_ new: Settings) {
         legacyFKeys.set(new.legacyFKeys)
