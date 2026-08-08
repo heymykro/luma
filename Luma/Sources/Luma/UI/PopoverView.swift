@@ -740,11 +740,11 @@ struct PopoverView: View {
 
     @ViewBuilder
     private func panelSection<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) { content() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 8) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .overlay(alignment: .bottom) { Divider() }
     }
 }
 
