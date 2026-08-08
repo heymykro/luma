@@ -250,11 +250,9 @@ struct PopoverView: View {
             }
 
             if let warmth = model.warmth {
-                sectionDivider
                 panelSection { warmthCard(warmth) }
             }
 
-            sectionDivider
             panelSection {
                 labeledSegment("KEYS ADJUST", selection: model.settings.keyMode,
                     options: [(KeyMode.all, "All Displays"), (.underMouse, "Under Pointer")]) { mode in
@@ -267,7 +265,6 @@ struct PopoverView: View {
                         model.updateSettings { $0.flipModifier = mod } }
             }
 
-            sectionDivider
             panelSection {
                 toggleRow("Dim below minimum", isOn: Binding(
                     get: { model.settings.subZero },
@@ -294,6 +291,11 @@ struct PopoverView: View {
         .padding(10)
         .frame(width: 304)
         .tint(.warm)
+        .accentColor(.warm)
+        // The panel deliberately never becomes key, but visible controls are
+        // still active. Without this override AppKit mutes every selected
+        // segment and on-switch to grey as if the panel were disabled.
+        .environment(\.controlActiveState, .key)
     }
 
     // MARK: - Pieces
@@ -472,6 +474,7 @@ struct PopoverView: View {
                         .frame(width: 14)
                     Text("Warmth").font(.subheadline.weight(.semibold))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -610,27 +613,35 @@ struct PopoverView: View {
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.small)
+            .frame(maxWidth: .infinity)
         }
     }
 
     private func toggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
-        Toggle(label, isOn: isOn)
-            .font(.subheadline.weight(.medium))
+        Toggle(isOn: isOn) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
             .toggleStyle(.switch)
             .controlSize(.small)
             .tint(.warm)
-    }
-
-    private var sectionDivider: some View {
-        Divider().padding(.horizontal, 3)
+            .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
     private func panelSection<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 8) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 2)
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 1)
+            )
     }
 }
 

@@ -51,6 +51,8 @@ final class PopoverPanel: NSPanel {
         // SwiftUI content's size automatically.
         let controller = NSHostingController(
             rootView: PopoverView(model: model)
+                .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.92)))
                 .background(HUDBackground())
         )
         controller.sizingOptions = [.preferredContentSize]
