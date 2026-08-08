@@ -223,7 +223,7 @@ struct PopoverView: View {
             if !model.settings.hasOnboarded { welcome }
             if !model.axTrusted { axBanner }
 
-            card {
+            panelSection {
                 if model.active.count > 1 {
                     sliderRow(icon: "square.grid.2x2.fill", label: "All Displays",
                               value: model.masterDisplayValue, bold: true, mixed: model.masterMixed) {
@@ -249,9 +249,13 @@ struct PopoverView: View {
                 }
             }
 
-            if let warmth = model.warmth { card { warmthCard(warmth) } }
+            if let warmth = model.warmth {
+                sectionDivider
+                panelSection { warmthCard(warmth) }
+            }
 
-            card {
+            sectionDivider
+            panelSection {
                 labeledSegment("KEYS ADJUST", selection: model.settings.keyMode,
                     options: [(KeyMode.all, "All Displays"), (.underMouse, "Under Pointer")]) { mode in
                         model.updateSettings { $0.keyMode = mode } }
@@ -263,7 +267,8 @@ struct PopoverView: View {
                         model.updateSettings { $0.flipModifier = mod } }
             }
 
-            card {
+            sectionDivider
+            panelSection {
                 toggleRow("Dim below minimum", isOn: Binding(
                     get: { model.settings.subZero },
                     set: { on in model.setSubZero(on) }))
@@ -498,12 +503,6 @@ struct PopoverView: View {
                                 timeField("FROM", warmth.from) { model.setWarmTimes(from: $0, to: warmth.to) }
                                 timeField("TO", warmth.to) { model.setWarmTimes(from: warmth.from, to: $0) }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.primary.opacity(0.05))
-                            )
                             if !NightShift.customScheduleIsActiveNow(from: warmth.from, to: warmth.to) {
                                 toggleRow("Warm now", isOn: Binding(
                                     get: { warmth.isWarm },
@@ -622,12 +621,16 @@ struct PopoverView: View {
             .tint(.warm)
     }
 
+    private var sectionDivider: some View {
+        Divider().padding(.horizontal, 3)
+    }
+
     @ViewBuilder
-    private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) { content() }
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    private func panelSection<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 2)
     }
 }
 
