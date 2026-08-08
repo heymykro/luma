@@ -182,7 +182,7 @@ final class HUDController {
     }
 }
 
-/// Native-style Display HUD: title plus a min-to-max brightness gauge.
+/// Interactive brightness HUD: sun, live gauge, and current value.
 private struct HUDView: View {
     @ObservedObject fileprivate var model: HUDController.Model
     let onHover: (Bool) -> Void
@@ -211,31 +211,26 @@ private struct HUDView: View {
     var body: some View {
         Group {
             if horizontal {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Text("Display")
-                            .font(.system(size: 14, weight: .bold))
-                        Spacer()
-                        Text("\(percent)")
-                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(foreground.opacity(0.85))
-                    }
-                    HStack(spacing: 6) {
-                        sun("sun.min.fill", size: 14)
-                        gauge(vertical: false)
-                        sun("sun.max.fill", size: 18)
-                    }
+                HStack(spacing: 12) {
+                    sun("sun.max.fill", size: 15)
+                    gauge(vertical: false)
+                    Text("\(percent)")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(foreground.opacity(0.85))
+                        .frame(width: 26, alignment: .trailing)
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .padding(.vertical, 12)
             } else {
-                VStack(spacing: 12) {
-                    sun("sun.max.fill", size: 18)
+                VStack(spacing: 11) {
+                    Text("\(percent)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(foreground.opacity(0.85))
                     gauge(vertical: true)
-                    sun("sun.min.fill", size: 14)
+                    sun("sun.max.fill", size: 15)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 17)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 15)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
