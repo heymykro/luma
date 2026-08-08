@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The notch-style brightness pill: a click-through borderless window shown
+/// The brightness pill: a click-through borderless window shown
 /// on the display under the pointer whenever keys/knob/scroll change
 /// brightness, auto-hidden after a beat.
 final class HUDController {
@@ -9,9 +9,6 @@ final class HUDController {
         @Published var value: Float = 0.5
         @Published var position: HUDPosition = .top
         @Published var bump = 0 // incremented to trigger an edge overshoot
-        /// On a notched MacBook with the HUD at the top, the pill matches the
-        /// notch's radius and sits flush — as if the notch itself extended.
-        @Published var notch = false
     }
     private var lastValue: Float = -1
 
@@ -20,15 +17,6 @@ final class HUDController {
         NSScreen.screens.first {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
         }
-    }
-
-    /// Width of the physical notch, or nil if this display doesn't have one.
-    private static func notchWidth(_ screen: NSScreen) -> CGFloat? {
-        guard screen.safeAreaInsets.top > 0 else { return nil }
-        let left = screen.auxiliaryTopLeftArea?.width ?? 0
-        let right = screen.auxiliaryTopRightArea?.width ?? 0
-        let width = screen.frame.width - left - right
-        return width > 40 ? width : nil
     }
 
     private static let horizontalSize = NSSize(width: 236, height: 46)
@@ -50,7 +38,7 @@ final class HUDController {
         window.backgroundColor = .clear
         window.hasShadow = false
         window.ignoresMouseEvents = true
-        window.level = .popUpMenu // floats above the menu bar for the notch look
+        window.level = .popUpMenu
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.contentView = NSHostingView(rootView: HUDView(model: model))
     }
@@ -68,70 +56,46 @@ final class HUDController {
         model.value = value
         model.position = position
 
-        let wasVisible = window.isVisible
         if let id = DisplayManager.displayUnderMouse() {
             let screen = Self.screen(for: id)
-            let notchW = position == .top ? screen.flatMap(Self.notchWidth) : nil
-            model.notch = notchW != nil
+            let bounds = DisplayManager.bounds(id)
+            let horizontal = position == .top || position == .topRight
+            let size = horizontal ? Self.horizontalSize : Self.verticalSize
 
-            if let notchW, let screen {
-                // Flush under the notch, matching its width — the pill reads as
-                // the notch extending down. Slides in only on first appearance.
-                let size = NSSize(width: max(notchW, 180), height: 38)
-                let x = screen.frame.midX - size.width / 2
-                let restY = screen.frame.maxY - size.height
-                if wasVisible {
-                    window.setFrame(NSRect(x: x, y: restY, width: size.width, height: size.height), display: true)
-                } else {
-                    window.setFrame(NSRect(x: x, y: screen.frame.maxY, width: size.width, height: size.height), display: false)
-                    window.alphaValue = 1
-                    window.orderFrontRegardless()
-                    NSAnimationContext.runAnimationGroup { ctx in
-                        ctx.duration = 0.24
-                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                        window.animator().setFrame(
-                            NSRect(x: x, y: restY, width: size.width, height: size.height), display: true)
-                    }
-                }
-            } else {
-                let bounds = DisplayManager.bounds(id)
-                let horizontal = position == .top || position == .topRight
-                let size = horizontal ? Self.horizontalSize : Self.verticalSize
-
-                // Use AppKit's visible frame for horizontal HUDs. It already
-                // accounts for the menu bar, notch-safe areas and Dock, and
-                // gives Top Right the same inset rhythm as system feedback.
-                if horizontal, let screen {
-                    let safe = screen.visibleFrame
-                    let x = position == .top
-                        ? safe.midX - size.width / 2
-                        : safe.maxX - size.width - 16
-                    let y = safe.maxY - size.height - 12
-                    window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height),
-                                    display: true)
-                    showWindow()
-                    return
-                }
-
-                // CG global coords are top-left origin; AppKit is bottom-left.
-                let primaryHeight = DisplayManager.bounds(CGMainDisplayID()).height
-                let cgOrigin: CGPoint
-                switch position {
-                case .top:
-                    cgOrigin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.minY + 12)
-                case .topRight:
-                    cgOrigin = CGPoint(x: bounds.maxX - size.width - 16, y: bounds.minY + 12)
-                case .left:
-                    cgOrigin = CGPoint(x: bounds.minX + 12, y: bounds.midY - size.height / 2)
-                case .right:
-                    cgOrigin = CGPoint(x: bounds.maxX - size.width - 12, y: bounds.midY - size.height / 2)
-                }
-                let appKitY = primaryHeight - (cgOrigin.y + size.height)
-                window.setFrame(
-                    NSRect(x: cgOrigin.x, y: appKitY, width: size.width, height: size.height),
-                    display: true
-                )
+            if horizontal, let screen {
+                let safe = screen.visibleFrame
+                // visibleFrame handles the menu bar; the explicit inset also
+                // protects fullscreen windows where the menu bar may hide but
+                // the physical notch still occupies the top of the panel.
+                let safeTop = min(safe.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
+                let x = position == .top
+                    ? safe.midX - size.width / 2
+                    : safe.maxX - size.width - 16
+                let y = safeTop - size.height - 12
+                window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height),
+                                display: true)
+                showWindow()
+                return
             }
+
+            // CG global coords are top-left origin; AppKit is bottom-left.
+            let primaryHeight = DisplayManager.bounds(CGMainDisplayID()).height
+            let cgOrigin: CGPoint
+            switch position {
+            case .top:
+                cgOrigin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.minY + 12)
+            case .topRight:
+                cgOrigin = CGPoint(x: bounds.maxX - size.width - 16, y: bounds.minY + 12)
+            case .left:
+                cgOrigin = CGPoint(x: bounds.minX + 12, y: bounds.midY - size.height / 2)
+            case .right:
+                cgOrigin = CGPoint(x: bounds.maxX - size.width - 12, y: bounds.midY - size.height / 2)
+            }
+            let appKitY = primaryHeight - (cgOrigin.y + size.height)
+            window.setFrame(
+                NSRect(x: cgOrigin.x, y: appKitY, width: size.width, height: size.height),
+                display: true
+            )
         }
 
         showWindow()
@@ -159,9 +123,7 @@ final class HUDController {
     }
 }
 
-/// Notch-style pill: sun glyph, a slim fill gauge, and the live percentage.
-/// A physical-notch extension stays black; detached positions use adaptive
-/// system material so the HUD belongs in both Light and Dark appearances.
+/// System-material pill: sun glyph, a slim fill gauge, and live percentage.
 private struct HUDView: View {
     @ObservedObject fileprivate var model: HUDController.Model
 
@@ -172,7 +134,7 @@ private struct HUDView: View {
     }
 
     private var horizontal: Bool { model.position == .top || model.position == .topRight }
-    private var foreground: Color { model.notch ? .white : .primary }
+    private var foreground: Color { .primary }
 
     var body: some View {
         Group {
@@ -200,16 +162,9 @@ private struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            if model.notch { shape.fill(.black) }
-            else { shape.fill(.ultraThinMaterial) }
-        }
-        .overlay {
-            if !model.notch {
-                shape.stroke(Color.primary.opacity(0.14), lineWidth: 1)
-            }
-        }
-        .shadow(color: model.notch ? .clear : .black.opacity(0.28), radius: 12, y: 4)
+        .background(shape.fill(.ultraThinMaterial))
+        .overlay(shape.stroke(Color.primary.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
         .animation(.easeOut(duration: 0.15), value: model.value)
         // Edge overshoot: a springy squash-and-settle keyed on the bump count.
         .scaleEffect(model.bump % 2 == 0
@@ -218,15 +173,7 @@ private struct HUDView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
     }
 
-    /// Capsule normally; square-topped with a notch-matching bottom radius
-    /// when it's pretending to be the notch extending downward.
-    private var shape: AnyShape {
-        model.notch
-            ? AnyShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 20,
-                                              bottomTrailingRadius: 20, topTrailingRadius: 0,
-                                              style: .continuous))
-            : AnyShape(Capsule())
-    }
+    private var shape: Capsule { Capsule() }
 
     private var sun: some View {
         Image(systemName: "sun.max.fill")

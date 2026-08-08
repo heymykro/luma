@@ -30,7 +30,7 @@ enum FlipModifier: String, Codable, CaseIterable {
 }
 
 enum HUDPosition: String, Codable, CaseIterable {
-    /// Notch / dynamic-island style, top-center.
+    /// Horizontal pill centred below the menu bar and physical-notch safe area.
     case top
     /// Horizontal system-style pill below the menu bar at the upper right.
     case topRight = "top-right"
