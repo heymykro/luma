@@ -162,9 +162,7 @@ private struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(shape.fill(.ultraThinMaterial))
-        .overlay(shape.stroke(Color.primary.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+        .hudGlass()
         .animation(.easeOut(duration: 0.15), value: model.value)
         // Edge overshoot: a springy squash-and-settle keyed on the bump count.
         .scaleEffect(model.bump % 2 == 0
@@ -172,8 +170,6 @@ private struct HUDView: View {
             : (horizontal ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
         .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
     }
-
-    private var shape: Capsule { Capsule() }
 
     private var sun: some View {
         Image(systemName: "sun.max.fill")
@@ -194,5 +190,18 @@ private struct HUDView: View {
             }
         }
         .frame(width: vertical ? 7 : nil, height: vertical ? nil : 7)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func hudGlass() -> some View {
+        if #available(macOS 26.0, *) {
+            glassEffect(.regular, in: Capsule())
+        } else {
+            background(Capsule().fill(.ultraThinMaterial))
+                .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+        }
     }
 }
