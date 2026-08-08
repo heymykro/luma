@@ -55,15 +55,7 @@ final class HUDController {
             onDragging: { [weak self] in self?.setDragging($0) },
             onDrag: { [weak self] in self?.setBrightnessFromHUD($0) }
         ))
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .regular
-            glass.cornerRadius = 26
-            glass.contentView = content
-            window.contentView = glass
-        } else {
-            window.contentView = content
-        }
+        window.contentView = content
     }
 
     /// Show/refresh the pill on the display under the pointer. Main thread.
@@ -329,7 +321,10 @@ private extension View {
     @ViewBuilder
     func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
-            self
+            glassEffect(
+                .regular.interactive(),
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+            )
         } else {
             background(RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(.ultraThinMaterial))
