@@ -321,16 +321,17 @@ private extension View {
     @ViewBuilder
     func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
-            glassEffect(
-                .regular.interactive(),
-                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-            )
+            glassEffect(.clear.interactive(), in: hudShape)
+                .background(.black.opacity(0.3), in: hudShape)
         } else {
-            background(RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(.ultraThinMaterial))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+            background(hudShape.fill(.ultraThinMaterial))
+                .overlay(hudShape
                     .stroke(Color.primary.opacity(0.14), lineWidth: 1))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
         }
+    }
+
+    private var hudShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 26, style: .continuous)
     }
 }
