@@ -83,8 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyTap.onAXChanged = { [weak self] trusted in self?.model.axTrusted = trusted }
         keyTap.start()
 
-        // Unsigned and outside the App Store, so nothing tells a user their
-        // build is stale. One quiet check a day; silent unless there's news.
+        // Ad-hoc signed and outside the App Store, so nothing tells a user
+        // their build is stale. One quiet check a day; silent unless there's news.
         Updater.startPeriodicChecks()
 
         // luma:// URL scheme (Shortcuts "Open URL", Raycast, scripts).
@@ -104,19 +104,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Hot-reload: apply hand-edits to settings.json live (config as API).
         configWatcher = ConfigWatcher(directory: ConfigFiles.directory) { [weak self] in
-            guard let self,
-                  let disk = ConfigFiles.load(Settings.self, from: ConfigFiles.settings),
-                  disk != self.store.settings.get() // ignore our own writes (no loop)
-            else { return }
-            Log.note("settings.json changed on disk — reloading")
-            self.store.updateSettings(disk)
-            self.controller.reapplyAllLevels()
+            guard let self else { return }
+            let current = self.store.settings.get()
+            if let disk = ConfigFiles.load(Settings.self, from: ConfigFiles.settings), disk != current {
+                Log.note("settings.json changed on disk — reloading")
+                for display in self.store.displays.get() {
+                    guard let uuid = display.uuid else { continue }
+                    let wasExcluded = current.excluded.contains(uuid)
+                    let isExcluded = disk.excluded.contains(uuid)
+                    if wasExcluded != isExcluded {
+                        self.controller.setExcluded(id: display.id, excluded: isExcluded)
+                    }
+                }
+                if disk.subZero != current.subZero {
+                    var other = disk
+                    other.subZero = current.subZero
+                    self.store.updateSettings(other)
+                    self.controller.setSubZero(disk.subZero)
+                } else {
+                    self.store.updateSettings(disk)
+                }
+            }
+            _ = self.store.reloadLevelsFromDisk()
+            // Profiles are loaded on demand; republishing makes external edits
+            // appear in the open menu without maintaining a second cache.
+            self.model.refresh()
         }
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply: NSAppleEventDescriptor) {
         guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: string), let command = LumaCommand.parse(url) else { return }
+        guard store.settings.get().automationEnabled else {
+            Log.note("ignored luma:// command while automation is disabled")
+            return
+        }
         run(command)
     }
 
@@ -162,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class HotplugWatcher {
     private let onSettled: (Set<CGDirectDisplayID>) -> Void
     private let pending = Locked<Set<CGDirectDisplayID>>([])
-    private var debounce: DispatchWorkItem?
+    private let debounce = Locked<DispatchWorkItem?>(nil)
 
     init(onSettled: @escaping (Set<CGDirectDisplayID>) -> Void) {
         self.onSettled = onSettled
@@ -186,7 +208,6 @@ final class HotplugWatcher {
             pending.withLock { _ = $0.insert(id) }
         }
 
-        debounce?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let removed = self.pending.withLock { removed -> Set<CGDirectDisplayID> in
@@ -195,7 +216,10 @@ final class HotplugWatcher {
             }
             self.onSettled(removed)
         }
-        debounce = work
+        debounce.withLock { pending in
+            pending?.cancel()
+            pending = work
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 }

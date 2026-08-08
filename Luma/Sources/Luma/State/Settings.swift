@@ -51,6 +51,9 @@ struct Settings: Codable, Equatable {
     /// Extend every slider below the hardware minimum with software (gamma)
     /// dimming — a too-bright panel can go darker at night.
     var subZero: Bool = false
+    /// Global URL schemes are callable by any local app, so automation is an
+    /// explicit opt-in rather than an ambient state-changing channel.
+    var automationEnabled: Bool = false
     /// Stable UUIDs of displays Luma should leave alone.
     var excluded: [String] = []
     /// Cleared once the first-run welcome has been dismissed.
@@ -68,12 +71,59 @@ struct Settings: Codable, Equatable {
         hudPosition = (try? c.decode(HUDPosition.self, forKey: .hudPosition)) ?? .top
         flipModifier = (try? c.decode(FlipModifier.self, forKey: .flipModifier)) ?? .option
         subZero = (try? c.decode(Bool.self, forKey: .subZero)) ?? false
+        automationEnabled = (try? c.decode(Bool.self, forKey: .automationEnabled)) ?? false
         excluded = (try? c.decode([String].self, forKey: .excluded)) ?? []
         hasOnboarded = (try? c.decode(Bool.self, forKey: .hasOnboarded)) ?? false
     }
 }
 
+/// `levels.json` stays a flat string-to-number map for downgrade compatibility.
+/// Reserved metadata keys record the coordinate space of each real display
+/// value, so a sub-zero toggle remains recoverable even if settings.json and
+/// levels.json are interrupted between their independent atomic writes.
+enum SavedLevelSpace: Int, Equatable {
+    case hardware = 0
+    case subZero = 1
+    case gamma = 2
+}
+
+struct SavedLevel: Equatable {
+    var value: Float
+    var space: SavedLevelSpace?
+
+    /// Resolve an entry once its current backend is known. Legacy entries have
+    /// no marker and retain the old behavior: treat their number as already in
+    /// the active coordinate space, then tag it on the next save.
+    @discardableResult
+    mutating func resolve(for backend: Backend, subZero enabled: Bool) -> Float {
+        switch backend {
+        case .apple, .ddc:
+            let target: SavedLevelSpace = enabled ? .subZero : .hardware
+            if space == .hardware, enabled {
+                value = BrightnessController.logicalLevel(backlight: value, subZero: true)
+            } else if space == .subZero, !enabled {
+                value = BrightnessController.splitSubZero(value).backlight
+            }
+            // A legacy value, or a display that changed from software to a
+            // hardware backend, has no exact cross-backend conversion. Keep
+            // its numeric level and establish the current hardware mapping.
+            space = target
+        case .gamma:
+            // Gamma-only brightness always uses its own 0...1 slider domain;
+            // the global sub-zero backlight mapping must never transform it.
+            space = .gamma
+        case .none:
+            break
+        }
+        return value
+    }
+}
+
 enum ConfigFiles {
+    private static let levelMetadataPrefix = "__luma.level-meta.v1."
+    private static let levelSpacePrefix = levelMetadataPrefix + "space."
+    private static let levelShadowPrefix = levelMetadataPrefix + "shadow."
+
     private static var supportBase: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
@@ -87,6 +137,45 @@ enum ConfigFiles {
 
     static var settings: URL { directory.appendingPathComponent("settings.json") }
     static var levels: URL { directory.appendingPathComponent("levels.json") }
+
+    static func decodeSavedLevels(_ raw: [String: Float]) -> [String: SavedLevel] {
+        var result: [String: SavedLevel] = [:]
+        for (key, value) in raw where !key.hasPrefix(levelMetadataPrefix) {
+            guard value.isFinite else { continue }
+            // Older builds preserve unknown metadata keys, but can update the
+            // real UUID value without its marker. Trust a marker only while an
+            // atomically written shadow still equals the associated value.
+            let marker = raw[levelShadowPrefix + key] == value
+                ? raw[levelSpacePrefix + key].flatMap { rawValue -> SavedLevelSpace? in
+                    guard rawValue.isFinite, let value = Int(exactly: rawValue) else { return nil }
+                    return SavedLevelSpace(rawValue: value)
+                }
+                : nil
+            result[key] = SavedLevel(value: min(max(value, 0), 1), space: marker)
+        }
+        return result
+    }
+
+    static func encodeSavedLevels(_ entries: [String: SavedLevel]) -> [String: Float] {
+        var raw: [String: Float] = [:]
+        for (uuid, entry) in entries where !uuid.hasPrefix(levelMetadataPrefix) {
+            raw[uuid] = entry.value
+            if let space = entry.space {
+                raw[levelSpacePrefix + uuid] = Float(space.rawValue)
+                raw[levelShadowPrefix + uuid] = entry.value
+            }
+        }
+        return raw
+    }
+
+    static func loadSavedLevels() -> [String: SavedLevel]? {
+        load([String: Float].self, from: levels).map(decodeSavedLevels)
+    }
+
+    @discardableResult
+    static func saveSavedLevels(_ entries: [String: SavedLevel]) -> Bool {
+        save(encodeSavedLevels(entries), to: levels)
+    }
 
     static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil } // missing = normal
@@ -103,11 +192,18 @@ enum ConfigFiles {
         }
     }
 
-    static func save<T: Encodable>(_ value: T, to url: URL) {
+    @discardableResult
+    static func save<T: Encodable>(_ value: T, to url: URL) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(value) {
-            try? data.write(to: url, options: .atomic)
+        do {
+            try encoder.encode(value).write(to: url, options: .atomic)
+            return true
+        } catch {
+            let nsError = error as NSError
+            Log.note("config: failed to save \(url.lastPathComponent) "
+                     + "(\(nsError.domain) \(nsError.code))")
+            return false
         }
     }
 }

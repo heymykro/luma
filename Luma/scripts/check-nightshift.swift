@@ -125,6 +125,19 @@ print("\nas found: active=\(before.active) mode=\(before.mode) "
       + "\(before.from.hour):\(before.from.minute) -> \(before.to.hour):\(before.to.minute) "
       + "strength=\(strengthBefore)")
 
+do {
+    // Keep restoration adjacent to the first mutation. This cannot make a
+    // SIGKILL safe, so the live check remains opt-in and outside CI, but every
+    // normal return/error now restores the user's original state.
+    defer {
+        NightShift.applySchedule(before.mode, from: before.from, to: before.to)
+        NightShift.setSchedule(from: before.from, to: before.to)
+        NightShift.setStrength(strengthBefore)
+        NightShift.setActive(before.active)
+        NightShift.setEnabled(before.enabled)
+        usleep(400_000)
+    }
+
 // The decode is only trustworthy if a field we flip is the field we read.
 NightShift.setActive(!before.active); usleep(400_000)
 check("setActive moves status().active", NightShift.status()?.active == !before.active)
@@ -176,15 +189,8 @@ check("toggle off under a schedule keeps it armed", NightShift.status()?.enabled
 // exposed it: it says on, the screen says otherwise.
 NightShift.setActive(true); NightShift.setEnabled(false); usleep(400_000)
 check("active without enabled is not warm", NightShift.status().map { $0.active && !$0.isWarm } == true)
+}
 
-// Order matters on the way back: setMode clears the master switch, so
-// applySchedule has to run before `enabled` is restored, not after.
-NightShift.applySchedule(before.mode, from: before.from, to: before.to)
-NightShift.setSchedule(from: before.from, to: before.to)
-NightShift.setStrength(strengthBefore)
-NightShift.setActive(before.active)
-NightShift.setEnabled(before.enabled)
-usleep(400_000)
 let after = NightShift.status()
 // observe() delivers on the main queue, which a command-line tool only drains
 // if something runs the runloop. Without this the check reports a false miss.

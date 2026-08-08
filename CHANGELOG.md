@@ -5,6 +5,25 @@ All notable changes to Luma are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and Luma uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.0-beta.3] - 2026-08-08
+
+### Changed
+
+- Automation is disabled by default and must be explicitly enabled before `luma://` commands are accepted.
+- Anonymous release artifacts are built in an isolated staging directory and promoted only after their ad-hoc signature, hardened runtime, arm64 binary, archives, disk image, and checksums are verified.
+- Interactive panel rows gain a subtle highlight under the pointer.
+
+### Fixed
+
+- Brightness state now distinguishes requested, confirmed, logical, and hardware levels so failed or superseded DDC writes cannot corrupt the UI or saved state.
+- Saved levels and profiles carry mapping metadata and remain stable across sub-zero toggles, interrupted saves, hot reloads, and downgrade/re-upgrade cycles.
+- DDC writes use read-back verification and terminal reconciliation, while gamma ownership, display rescans, wake restoration, and exclusions are serialized consistently.
+- Update downloads are constrained to the expected GitHub repository and versioned asset, with HTTPS, response, content-type, and size validation.
+- Diagnostics redact display identities and user-supplied profile names, and Accessibility permission is requested only after an in-app explanation.
+- The panel, dialogs, keyboard paths, slider updates, and launch-at-login state have improved accessibility, failure reporting, and event coalescing.
+
 ## [0.2.0-beta.2] - 2026-07-24
 
 _Native brightness stays native, with a clearer panel for mixed displays and warmth._
@@ -30,7 +49,7 @@ _Screen warmth, driven through macOS Night Shift._
 ### Added
 
 - **Screen warmth.** A warmth slider in the panel, backing directly onto macOS Night Shift rather than a gamma tint of Luma's own. Because it's a separate stage from the sub-zero dimmer, warmth and dimming compose instead of fighting, and it survives sleep, wake, and display changes for free. The slider reads out both strength and colour temperature (e.g. `50% · 4100K`).
-- **Warmth schedule.** Off, sunset-to-sunrise, or custom times, set from the same card. Pick **Sunset** and Luma shows tonight's actual sunset and sunrise, computed on-device from a one-time, low-accuracy location fix. Decline location and it falls back to a plain label; nothing is transmitted or stored.
+- **Warmth schedule.** Off, sunset-to-sunrise, or custom times, set from the same card. Pick **Sunset** and Luma shows tonight's actual sunset and sunrise, computed on-device from a one-time, low-accuracy location fix. Decline location and it falls back to a plain label; Luma does not retain the coordinates.
 - **`luma://warm`.** Drive warmth from Shortcuts or a script: `luma://warm?level=40` sets and turns it on, `luma://warm?on=false` turns it off, bare `luma://warm` toggles.
 - **Update checks while running.** Luma now checks for a newer release on an hourly tick, not only at launch, so a menu-bar app left running for weeks still hears about a release. Still at most once a day, still silent unless there's something newer, still no telemetry.
 
@@ -71,4 +90,4 @@ _First public beta: native Swift, under 1 MB, zero dependencies._
 ### Notes
 
 - Apple Silicon, macOS 13+. Free forever, MIT-licensed, no telemetry, no accounts, no caps.
-- Ships unsigned (no paid Apple Developer program between you and a brightness slider). First launch: right-click → Open → Open, or `xattr -dr com.apple.quarantine /Applications/Luma.app`.
+- This historical build shipped without a Developer ID. Current releases remain intentionally ad-hoc signed and use macOS's per-app **Open Anyway** flow; clearing quarantine is not recommended.

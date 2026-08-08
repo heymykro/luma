@@ -11,6 +11,7 @@ let package = Package(
         // Resources (icon, tray PNGs, Info.plist) are copied into the .app by
         // the Makefile and loaded via Bundle.main, so the target itself ships
         // no SPM resource bundle.
-        .executableTarget(name: "Luma", path: "Sources/Luma")
+        .executableTarget(name: "Luma", path: "Sources/Luma"),
+        .testTarget(name: "LumaTests", dependencies: ["Luma"])
     ]
 )

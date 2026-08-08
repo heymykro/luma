@@ -54,7 +54,8 @@ final class KeyTap {
         self.hud = hud
     }
 
-    /// Wait for Accessibility trust (prompting once), then run the tap forever.
+    /// Wait for Accessibility trust, then run the tap forever. The UI owns the
+    /// prompt so the user sees an explanation before macOS asks.
     func start() {
         let thread = Thread { [weak self] in self?.run() }
         thread.name = "key-tap"
@@ -63,14 +64,13 @@ final class KeyTap {
     }
 
     private func run() {
-        // Prompt once (main thread — its presentation is run-loop work), then
-        // poll until trust lands AND the tap actually creates. A freshly
+        // Poll until trust lands AND the tap actually creates. A freshly
         // granted trust can take a beat before tapCreate is allowed to succeed,
         // so we retry instead of dying — that beat used to leave keys dead
         // until a manual relaunch.
-        if !Accessibility.trusted {
-            DispatchQueue.main.async { _ = Accessibility.prompt() }
-        }
+        axWasTrusted = Accessibility.trusted
+        let initiallyTrusted = axWasTrusted
+        DispatchQueue.main.async { self.onAXChanged?(initiallyTrusted) }
         while !Accessibility.trusted { Thread.sleep(forTimeInterval: 1) }
         axWasTrusted = true
         DispatchQueue.main.async { self.onAXChanged?(true) }
@@ -221,9 +221,16 @@ final class KeyTap {
     /// to adjust (excluded/uncontrollable target), so macOS still handles the
     /// built-in natively instead of the key feeling dead.
     private func step(up: Bool, event: CGEvent, quarter: Bool) -> Unmanaged<CGEvent>? {
-        let invert = flipHeld(event)
+        // Option+Shift is the macOS fine-adjust chord. Suppress routing only
+        // when the configured flip key is part of that chord; a separately held
+        // Control or Command modifier still means what the user configured.
+        let fineMask = CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskShift.rawValue
+        let suppressFlip = quarter && store.flipMask.get() & fineMask != 0
+        let invert = suppressFlip ? false : flipHeld(event)
         guard controller.hasAdjustableTarget(invertRouting: invert) else {
-            return Unmanaged.passUnretained(event)
+            return controller.usesUnderMouseRouting(invertRouting: invert)
+                ? nil
+                : Unmanaged.passUnretained(event)
         }
         let magnitude = quarter ? Self.step / 4 : Self.step
         enqueue(delta: up ? magnitude : -magnitude, invert: invert)

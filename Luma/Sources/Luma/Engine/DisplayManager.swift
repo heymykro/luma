@@ -20,8 +20,13 @@ struct DisplayInfo: Identifiable, Equatable {
     var name: String
     var builtin: Bool
     var backend: Backend
-    /// 0...1, cached last-known value.
+    /// 0...1 logical slider value. In sub-zero mode this is deliberately not
+    /// the raw hardware backlight value.
     var brightness: Float
+    /// Last value the active backend settled. DDC writes are asynchronous and
+    /// read back before success, so the UI can show a pending target without
+    /// losing the value to restore if the transport or verification fails.
+    var confirmedBrightness: Float
     /// Hidden from the popover and skipped by keys/master (user setting).
     var excluded: Bool
     /// Stable identity for persistence (CGDirectDisplayIDs are not stable).
@@ -31,6 +36,19 @@ struct DisplayInfo: Identifiable, Equatable {
     /// Set when the last DDC write to this display gave up (monitor asleep,
     /// DDC disabled in its OSD, dead cable). Surfaced in diagnostics/UI.
     var writeFailed: Bool = false
+    var writePending: Bool = false
+
+    init(id: CGDirectDisplayID, name: String, builtin: Bool, backend: Backend,
+         brightness: Float, excluded: Bool, uuid: String?) {
+        self.id = id
+        self.name = name
+        self.builtin = builtin
+        self.backend = backend
+        self.brightness = brightness
+        confirmedBrightness = brightness
+        self.excluded = excluded
+        self.uuid = uuid
+    }
 }
 
 /// CoreGraphics display topology: enumeration, classification, geometry.

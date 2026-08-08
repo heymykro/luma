@@ -12,7 +12,16 @@ func promptForProfileName() -> String? {
     NSApp.activate(ignoringOtherApps: true)
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
     let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return name.isEmpty ? nil : name
+    guard !name.isEmpty else { return nil }
+    if ProfileStore.load().profiles[name] != nil {
+        let replace = NSAlert()
+        replace.messageText = "Replace “\(name)”?"
+        replace.informativeText = "A profile with this name already exists."
+        replace.addButton(withTitle: "Replace")
+        replace.addButton(withTitle: "Cancel")
+        guard replace.runModal() == .alertFirstButtonReturn else { return nil }
+    }
+    return name
 }
 
 /// Right-click quick-actions menu, rebuilt on every open so checkmarks
@@ -52,7 +61,8 @@ enum TrayMenu {
 
         // Profiles: named per-display snapshots.
         let profileMenu = NSMenu()
-        for name in ProfileStore.load().names {
+        let profileNames = ProfileStore.load().names
+        for name in profileNames {
             let entry = item(name, action: #selector(MenuActions.applyProfileItem(_:)), target: act)
             entry.representedObject = name
             let del = item("Delete", action: #selector(MenuActions.deleteProfileItem(_:)), target: act)
@@ -64,7 +74,7 @@ enum TrayMenu {
             entry.submenu = subEntry
             profileMenu.addItem(entry)
         }
-        if !ProfileStore.load().names.isEmpty { profileMenu.addItem(.separator()) }
+        if !profileNames.isEmpty { profileMenu.addItem(.separator()) }
         profileMenu.addItem(item("Save Current as Profile…", action: #selector(MenuActions.saveProfileDialog), target: act))
         menu.addItem(submenu("Profiles", profileMenu))
         menu.addItem(.separator())
@@ -143,6 +153,7 @@ private final class MenuActions: NSObject {
     let store: Store
     let controller: BrightnessController
     weak var statusController: StatusItemController?
+    private let actionQueue = DispatchQueue(label: "luma.menu-actions")
 
     init(store: Store, controller: BrightnessController, statusController: StatusItemController) {
         self.store = store
@@ -152,12 +163,12 @@ private final class MenuActions: NSObject {
 
     @objc func presetAll(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? Float else { return }
-        DispatchQueue.global().async { self.controller.applyAll(value: value) }
+        actionQueue.async { self.controller.applyAll(value: value) }
     }
 
     @objc func presetOne(_ sender: NSMenuItem) {
         guard let (id, value) = sender.representedObject as? (CGDirectDisplayID, Float) else { return }
-        DispatchQueue.global().async {
+        actionQueue.async {
             self.controller.apply(id: id, value: value)
             self.store.notifyChanged()
         }
@@ -165,15 +176,8 @@ private final class MenuActions: NSObject {
 
     @objc func toggleExclude(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? CGDirectDisplayID,
-              let uuid = store.displays.get().first(where: { $0.id == id })?.uuid
-        else { return }
-        var settings = store.settings.get()
-        if let index = settings.excluded.firstIndex(of: uuid) {
-            settings.excluded.remove(at: index)
-        } else {
-            settings.excluded.append(uuid)
-        }
-        store.updateSettings(settings)
+              let display = store.displays.get().first(where: { $0.id == id }) else { return }
+        controller.setExcluded(id: id, excluded: !display.excluded)
     }
 
     @objc func modeAll() { setMode(.all) }
@@ -203,11 +207,17 @@ private final class MenuActions: NSObject {
 
     @objc func applyProfileItem(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
-        DispatchQueue.global().async { self.controller.applyProfile(name) }
+        actionQueue.async { self.controller.applyProfile(name) }
     }
 
     @objc func deleteProfileItem(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(name)”?"
+        alert.informativeText = "This cannot be undone."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
         controller.deleteProfile(name)
     }
 

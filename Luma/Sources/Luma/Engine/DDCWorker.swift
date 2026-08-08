@@ -11,7 +11,8 @@ import Foundation
 final class DDCWorker {
     private enum Message {
         case refresh(ids: [CGDirectDisplayID], reply: ([CGDirectDisplayID: Float?]) -> Void)
-        case set(CGDirectDisplayID, Float)
+        case set(CGDirectDisplayID, hardware: Float, logical: Float, generation: UInt64)
+        case cancel(CGDirectDisplayID)
     }
 
     private let condition = NSCondition()
@@ -29,9 +30,10 @@ final class DDCWorker {
     private static let maxWriteTries = 3
 
     /// Fired on the worker thread after each write attempt resolves: true =
-    /// the monitor took the value, false = gave up. Lets the controller keep
-    /// its cache/saved-levels honest instead of trusting fire-and-forget.
-    var onWriteResult: ((CGDirectDisplayID, Bool) -> Void)?
+    /// a readable panel returned the requested value, false = transport or
+    /// read-back verification gave up. On failure, the final argument carries
+    /// the last readable hardware level so the cache can follow the panel.
+    var onWriteResult: ((CGDirectDisplayID, UInt64, Float, Bool, Float?) -> Void)?
 
     init() {
         let thread = Thread { [weak self] in self?.run() }
@@ -48,7 +50,7 @@ final class DDCWorker {
     }
 
     /// Synchronous refresh with timeout, for the display-rescan path.
-    func refreshSync(ids: [CGDirectDisplayID], timeout: TimeInterval = 10) -> [CGDirectDisplayID: Float?] {
+    func refreshSync(ids: [CGDirectDisplayID], timeout: TimeInterval = 10) -> [CGDirectDisplayID: Float?]? {
         let semaphore = DispatchSemaphore(value: 0)
         // Boxed so a reply arriving after the timeout can't race the read below.
         let box = Locked<[CGDirectDisplayID: Float?]>([:])
@@ -56,13 +58,18 @@ final class DDCWorker {
             box.set(levels)
             semaphore.signal()
         }
-        _ = semaphore.wait(timeout: .now() + timeout)
+        guard semaphore.wait(timeout: .now() + timeout) == .success else {
+            Log.note("ddc: refresh timed out after \(Int(timeout))s")
+            return nil
+        }
         return box.get()
     }
 
-    func set(_ id: CGDirectDisplayID, _ value: Float) {
-        send(.set(id, value))
+    func set(_ id: CGDirectDisplayID, hardware: Float, logical: Float, generation: UInt64) {
+        send(.set(id, hardware: hardware, logical: logical, generation: generation))
     }
+
+    func cancel(_ id: CGDirectDisplayID) { send(.cancel(id)) }
 
     private func send(_ message: Message) {
         condition.lock()
@@ -81,8 +88,12 @@ final class DDCWorker {
     }
 
     private func run() {
-        // value + how many passes it has survived (a new value resets tries).
-        var pending: [CGDirectDisplayID: (value: Float, tries: Int)] = [:]
+        // Hardware/logical values, write generation, retry count, and the last
+        // level observed while verification failed. A fresh value replaces the
+        // whole tuple, preserving last-value-wins behavior.
+        var pending: [CGDirectDisplayID: (hardware: Float, logical: Float,
+                                         generation: UInt64, tries: Int,
+                                         observed: Float?)] = [:]
         var heal = false
         var lastWrite = -Self.writeSpacing // allow the first write immediately
 
@@ -108,8 +119,10 @@ final class DDCWorker {
                 case .refresh(let ids, let reply):
                     reply(rebuild(ids: ids))
                     heal = false // a refresh IS the heal
-                case .set(let id, let value):
-                    pending[id] = (value, 0) // fresh value: reset the retry count
+                case .set(let id, let hardware, let logical, let generation):
+                    pending[id] = (hardware, logical, generation, 0, nil)
+                case .cancel(let id):
+                    pending[id] = nil
                 }
             }
 
@@ -127,19 +140,38 @@ final class DDCWorker {
             // heal-rebuild before the next pass) until it lands or we give up,
             // instead of being silently dropped — which used to eat the first
             // adjustment after wake.
-            var stillPending: [CGDirectDisplayID: (value: Float, tries: Int)] = [:]
+            var stillPending: [CGDirectDisplayID: (hardware: Float, logical: Float,
+                                                   generation: UInt64, tries: Int,
+                                                   observed: Float?)] = [:]
             for (id, item) in pending {
-                // Display went away between the queue and here (unplug mid-drag).
-                // Drop it silently: reporting success would persist a level the
-                // panel never took, and failure would flag a display that's gone.
-                guard monitors[id] != nil else { continue }
-                if apply(id: id, value: item.value) {
-                    onWriteResult?(id, true)
+                // A missing rebuilt handle can also mean an active panel stopped
+                // answering. Report failure so the controller cannot retain an
+                // optimistic pending value forever; an unplugged display has
+                // already left the store, so its callback is harmless.
+                guard monitors[id] != nil else {
+                    onWriteResult?(id, item.generation, item.logical, false, item.observed)
+                    continue
+                }
+                let result = apply(id: id, value: item.hardware, generation: item.generation)
+                var observed = result.observed ?? item.observed
+                if result.ok {
+                    onWriteResult?(id, item.generation, item.logical, true, observed)
                 } else if item.tries + 1 >= Self.maxWriteTries {
+                    // If every Set transport call failed, verification produced
+                    // no sample. Read once at terminal failure so an earlier
+                    // coalesced write cannot leave hardware and cache divergent.
+                    // Skip it when a newer set/cancel is already waiting; that
+                    // state owns the panel and must not sit behind another read.
+                    if observed == nil, !isSuperseded(id: id, generation: item.generation),
+                       let service = monitors[id]?.service,
+                       let reading = readWithRetries(service) {
+                        observed = Float(reading.value) / Float(reading.max)
+                    }
                     Log.note("ddc: gave up on display \(id) after \(Self.maxWriteTries) tries")
-                    onWriteResult?(id, false)
+                    onWriteResult?(id, item.generation, item.logical, false, observed)
                 } else {
-                    stillPending[id] = (item.value, item.tries + 1)
+                    stillPending[id] = (item.hardware, item.logical,
+                                        item.generation, item.tries + 1, observed)
                     heal = true
                 }
             }
@@ -171,13 +203,48 @@ final class DDCWorker {
         return nil
     }
 
-    private func apply(id: CGDirectDisplayID, value: Float) -> Bool {
-        guard let (service, maxValue) = monitors[id] else { return false }
+    private func apply(id: CGDirectDisplayID, value: Float,
+                       generation: UInt64) -> (ok: Bool, observed: Float?) {
+        guard let (service, maxValue) = monitors[id] else { return (false, nil) }
         let raw = UInt16((min(max(value, 0), 1) * Float(maxValue)).rounded())
+        var observed: Float?
         for attempt in 0..<3 {
             if attempt > 0 { usleep(20_000) }
-            if service.setVCP(DDCService.brightnessVCP, value: raw) { return true }
+            guard service.setVCP(DDCService.brightnessVCP, value: raw) else { continue }
+            // A newer coalesced target already owns this display. Its generation
+            // check will discard this callback, so do not stall the bus reading
+            // back an intermediate drag sample.
+            if isSuperseded(id: id, generation: generation) { return (true, nil) }
+            guard let reading = readWithRetries(service) else { continue }
+            observed = Float(reading.value) / Float(reading.max)
+            let expected = UInt16((min(max(value, 0), 1) * Float(reading.max)).rounded())
+            if Self.readbackMatches(expected: expected, actual: reading.value,
+                                    maximum: reading.max) {
+                return (true, observed)
+            }
         }
-        return false
+        return (false, observed)
+    }
+
+    private func isSuperseded(id: CGDirectDisplayID, generation: UInt64) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return queue.contains { message in
+            switch message {
+            case .set(let queuedID, _, _, let queuedGeneration):
+                return queuedID == id && queuedGeneration > generation
+            case .cancel(let queuedID):
+                return queuedID == id
+            case .refresh:
+                return false
+            }
+        }
+    }
+
+    /// Panels often quantize brightness by a few raw steps. Accept a two-percent
+    /// window (at least two units) while still rejecting an ACKed-but-dropped set.
+    static func readbackMatches(expected: UInt16, actual: UInt16, maximum: UInt16) -> Bool {
+        let tolerance = max(2, Int(maximum) / 50)
+        return abs(Int(expected) - Int(actual)) <= tolerance
     }
 }

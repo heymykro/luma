@@ -64,8 +64,8 @@ enum SolarTimes {
 /// that, before the user has gone anywhere near a sunset schedule, would be
 /// asking for trust it has not earned yet.
 ///
-/// Nothing is transmitted. The coordinate is used to compute two times for a
-/// label and is never written to disk.
+/// Luma does not transmit or persist the coordinate. macOS Location Services
+/// supplies it; Luma uses it only to compute two times for a label.
 final class LocationOnce: NSObject, CLLocationManagerDelegate {
     static let shared = LocationOnce()
 
@@ -73,6 +73,7 @@ final class LocationOnce: NSObject, CLLocationManagerDelegate {
     private var onFix: (() -> Void)?
     private(set) var coordinate: CLLocationCoordinate2D?
     private var asked = false
+    private(set) var isUnavailable = false
 
     /// Kilometre accuracy is plenty: a minute of sunset is roughly 20 km of
     /// north-south movement, and it is the least precise fix macOS offers.
@@ -84,12 +85,23 @@ final class LocationOnce: NSObject, CLLocationManagerDelegate {
 
     /// Safe to call repeatedly; only the first call prompts.
     func request(_ onFix: @escaping () -> Void) {
+        self.onFix = onFix
         guard !asked else { return }
         asked = true
-        self.onFix = onFix
-        guard CLLocationManager.locationServicesEnabled() else { return }
-        manager.requestWhenInUseAuthorization()
-        manager.requestLocation()
+        guard CLLocationManager.locationServicesEnabled() else {
+            isUnavailable = true
+            DispatchQueue.main.async(execute: onFix)
+            return
+        }
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedAlways:
+            manager.requestLocation()
+        default:
+            isUnavailable = true
+            DispatchQueue.main.async(execute: onFix)
+        }
     }
 
     var isDenied: Bool {
@@ -98,14 +110,22 @@ final class LocationOnce: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ m: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         coordinate = locations.last?.coordinate
+        isUnavailable = coordinate == nil
         DispatchQueue.main.async { self.onFix?() }
     }
 
     /// A refusal is an answer. Leaving `coordinate` nil makes the label fall
     /// back to prose, and we do not ask again this launch.
-    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {}
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
+        isUnavailable = true
+        DispatchQueue.main.async { self.onFix?() }
+    }
 
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
-        if m.authorizationStatus == .authorizedAlways { m.requestLocation() }
+        if m.authorizationStatus == .authorizedAlways {
+            m.requestLocation()
+        } else if isDenied {
+            DispatchQueue.main.async { self.onFix?() }
+        }
     }
 }

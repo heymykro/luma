@@ -26,6 +26,8 @@ final class StatusItemController: NSObject {
             button.target = self
             button.action = #selector(clicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.setAccessibilityLabel("Luma")
+            button.setAccessibilityHelp("Open brightness controls")
 
             // Scroll-to-adjust arming; the event tap does the actual work.
             let tracking = NSTrackingArea(
@@ -43,7 +45,8 @@ final class StatusItemController: NSObject {
         popover.onTick = { [weak self] in
             guard let self else { return }
             self.controller.refreshAppleLevels()
-            let sig = self.store.displays.get().reduce(Float(0)) { $0 + $1.brightness }
+            let sig = Dictionary(uniqueKeysWithValues:
+                self.store.displays.get().map { ($0.id, $0.brightness) })
             if sig != self.lastTickSig {
                 self.lastTickSig = sig
                 self.model.refresh()
@@ -53,7 +56,7 @@ final class StatusItemController: NSObject {
         refreshIcon()
     }
 
-    private var lastTickSig: Float = -1
+    private var lastTickSig: [CGDirectDisplayID: Float] = [:]
 
     private var iconAnim: Timer?
     private var animRays: Float = 6
@@ -107,6 +110,7 @@ final class StatusItemController: NSObject {
     func openPopover() {
         guard let button = statusItem.button, !popover.isVisible else { return }
         controller.refreshAppleLevels()
+        controller.scheduleRescan()
         model.refresh()
         model.refreshWarmth()
         popover.toggle(relativeTo: button)
@@ -120,9 +124,12 @@ final class StatusItemController: NSObject {
     /// Redraw the menu bar mark from the current average brightness / pause
     /// state, animating the ray count (and the sun/moon set) between states.
     func refreshIcon() {
-        guard !sunrising else { return } // never interrupt first light
         let avg = currentAverage()
         let paused = store.paused.get()
+        statusItem.button?.setAccessibilityValue(
+            paused ? "Paused" : "\(Int((avg * 100).rounded())) percent average brightness"
+        )
+        guard !sunrising else { return } // never interrupt first light
         let (target, targetMode) = TrayIcon.state(brightness: avg, paused: paused)
         targetRays = target
 
@@ -191,6 +198,7 @@ final class StatusItemController: NSObject {
             statusItem.menu = nil // left-click stays ours afterwards
         } else {
             controller.refreshAppleLevels()
+            controller.scheduleRescan()
             model.refresh()
             // Night Shift can be moved from Control Center or System
             // Settings while the popover is shut. The notification block

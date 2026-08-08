@@ -230,10 +230,11 @@ final class DDCService {
         var ok = false
         for _ in 0..<2 {
             usleep(10_000)
-            ok = packet.withUnsafeMutableBytes { buf in
+            let sent = packet.withUnsafeMutableBytes { buf in
                 api.write(service, chipAddress, Self.sourceAddress,
                           buf.baseAddress!, UInt32(buf.count)) == KERN_SUCCESS
             }
+            ok = sent || ok
         }
         return ok
     }

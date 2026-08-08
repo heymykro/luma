@@ -31,12 +31,16 @@ final class Store: @unchecked Sendable {
     let legacyFKeys: Locked<Bool>
     let flipMask: Locked<UInt64>
 
-    /// Last user-set brightness per display UUID; restored when a DDC display
-    /// reconnects (they reset themselves on power-cycle).
-    let savedLevels: Locked<[String: Float]>
-    private let levelsDirty = Locked(false)
+    /// Last user-set brightness per display UUID plus its coordinate space;
+    /// restored when a DDC display reconnects (they reset on power-cycle).
+    private struct SavedLevelsState {
+        var entries: [String: SavedLevel]
+        var revision: UInt64 = 0
+        var dirty = false
+    }
+    private let savedLevels: Locked<SavedLevelsState>
     private let saveQueue = DispatchQueue(label: "luma.levels-save")
-    private var pendingSave: DispatchWorkItem?
+    private let pendingSave = Locked<DispatchWorkItem?>(nil)
 
     /// HUD auto-hide generation (a new keypress cancels the pending hide).
     let hudGen = Locked<UInt64>(0)
@@ -49,7 +53,21 @@ final class Store: @unchecked Sendable {
         settings = Locked(loaded)
         legacyFKeys = Locked(loaded.legacyFKeys)
         flipMask = Locked(loaded.flipModifier.mask)
-        savedLevels = Locked(ConfigFiles.load([String: Float].self, from: ConfigFiles.levels) ?? [:])
+        var entries = ConfigFiles.loadSavedLevels() ?? [:]
+        var migrated = false
+        let legacySpace: SavedLevelSpace = loaded.subZero ? .subZero : .hardware
+        for uuid in entries.keys where entries[uuid]?.space == nil {
+            entries[uuid]?.space = legacySpace
+            migrated = true
+        }
+        savedLevels = Locked(SavedLevelsState(entries: entries))
+        // Finish the one-time legacy migration before the UI can toggle the
+        // mapping. A gamma-only entry keeps the same number and retags itself
+        // when its backend becomes known during the first display scan.
+        if migrated, !ConfigFiles.saveSavedLevels(entries) {
+            savedLevels.withLock { $0.dirty = true }
+            scheduleLevelsSave()
+        }
     }
 
     func notifyChanged() {
@@ -75,23 +93,124 @@ final class Store: @unchecked Sendable {
 
     // MARK: - Saved levels
 
-    func rememberLevel(uuid: String, value: Float) {
-        savedLevels.withLock { $0[uuid] = value }
-        levelsDirty.set(true)
+    func rememberLevel(uuid: String, value: Float, backend: Backend) {
+        let space: SavedLevelSpace
+        switch backend {
+        case .apple, .ddc:
+            space = settings.get().subZero ? .subZero : .hardware
+        case .gamma, .none:
+            space = .gamma
+        }
+        savedLevels.withLock { state in
+            state.entries[uuid] = SavedLevel(value: value, space: space)
+            state.revision &+= 1
+            state.dirty = true
+        }
+        scheduleLevelsSave()
+    }
+
+    /// Return a saved value in the coordinate space expected by the display's
+    /// current backend. Per-entry metadata makes interrupted sub-zero toggles
+    /// and hardware↔software backend changes self-healing on the next scan.
+    func savedLevel(uuid: String, backend: Backend, subZero enabled: Bool) -> Float? {
+        let resolved = savedLevels.withLock { state -> (Float?, Bool) in
+            guard var entry = state.entries[uuid] else { return (nil, false) }
+            let original = entry
+            let value = entry.resolve(for: backend, subZero: enabled)
+            let changed = entry != original
+            if changed {
+                state.entries[uuid] = entry
+                state.revision &+= 1
+                state.dirty = true
+            }
+            return (value, changed)
+        }
+        if resolved.1 { scheduleLevelsSave() }
+        return resolved.0
+    }
+
+    @discardableResult
+    func reloadLevelsFromDisk() -> Bool {
+        let legacySpace: SavedLevelSpace = settings.get().subZero ? .subZero : .hardware
+        let result: (changed: Bool, needsSave: Bool) = saveQueue.sync {
+            guard var disk = ConfigFiles.loadSavedLevels() else { return (false, false) }
+            var needsSave = false
+            for uuid in disk.keys where disk[uuid]?.space == nil {
+                disk[uuid]?.space = legacySpace
+                needsSave = true
+            }
+            return savedLevels.withLock { state in
+                // A directory notification for settings.json must not overwrite
+                // a newer, debounced value with the older levels file. Dirty and
+                // entries share this lock, closing the previous check/set race.
+                guard !state.dirty else { return (false, false) }
+                let changed = disk != state.entries
+                if changed {
+                    state.entries = disk
+                    state.revision &+= 1
+                }
+                if needsSave { state.dirty = true }
+                return (changed, needsSave)
+            }
+        }
+        if result.needsSave { scheduleLevelsSave() }
+        return result.changed
+    }
+
+    private func scheduleLevelsSave() {
         // Debounced write: coalesce a burst of slider/key changes into one
         // save ~3s after the last one, off the main thread. No polling timer.
-        pendingSave?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.flushLevels() }
-        pendingSave = work
+        let work = DispatchWorkItem { [weak self] in self?.flushLevelsOnSaveQueue() }
+        pendingSave.withLock { pending in
+            pending?.cancel()
+            pending = work
+        }
         saveQueue.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+
+    /// Mapping changes are rare and must be durable immediately. Each updated
+    /// value and its coordinate-space marker share one atomic levels.json
+    /// write; if the separate settings write is interrupted, the marker lets
+    /// the next display scan convert the value back to the active mapping.
+    func rememberLevelsImmediately(_ updates: [String: SavedLevel]) {
+        guard !updates.isEmpty else { return }
+        savedLevels.withLock { state in
+            for (uuid, value) in updates { state.entries[uuid] = value }
+            state.revision &+= 1
+            state.dirty = true
+        }
+        pendingSave.withLock { pending in
+            pending?.cancel()
+            pending = nil
+        }
+        // Serialize behind any flush that already started; the transformed
+        // snapshot must be the final writer.
+        saveQueue.sync {
+            let snapshot = savedLevels.get()
+            let saved = ConfigFiles.saveSavedLevels(snapshot.entries)
+            if saved {
+                savedLevels.withLock { state in
+                    if state.revision == snapshot.revision { state.dirty = false }
+                }
+            }
+        }
     }
 
     /// Flush saved levels to disk if dirty (debounced saver + quit path).
     func flushLevels() {
-        guard levelsDirty.withLock({ dirty -> Bool in
-            defer { dirty = false }
-            return dirty
+        saveQueue.sync { flushLevelsOnSaveQueue() }
+    }
+
+    /// Every levels.json writer executes on saveQueue. In particular, an app-
+    /// quit flush cannot overtake an older delayed snapshot and then be
+    /// overwritten by it after `dirty` has already been cleared.
+    private func flushLevelsOnSaveQueue() {
+        guard let snapshot = savedLevels.withLock({ state -> SavedLevelsState? in
+            state.dirty ? state : nil
         }) else { return }
-        ConfigFiles.save(savedLevels.get(), to: ConfigFiles.levels)
+        guard ConfigFiles.saveSavedLevels(snapshot.entries) else { return }
+        savedLevels.withLock { state in
+            if state.revision == snapshot.revision { state.dirty = false }
+        }
     }
 }

@@ -12,14 +12,14 @@ final class AppModel: ObservableObject {
     @Published var warmStrength: Float = 0
     @Published var panelMaxHeight: CGFloat = 700
 
-    fileprivate(set) var controller: BrightnessController?
+    fileprivate(set) var controller: BrightnessController
     private let store: Store
     private var lastMasterValue: Float?
     /// Called after a popover-initiated brightness change so the menu bar
     /// icon can redraw (the engine paths go through Store.onChange instead).
     var onAdjust: (() -> Void)?
 
-    init(store: Store, controller: BrightnessController?) {
+    init(store: Store, controller: BrightnessController) {
         self.store = store
         self.controller = controller
         refresh()
@@ -32,7 +32,9 @@ final class AppModel: ObservableObject {
     func refresh() {
         displays = store.displays.get()
         settings = store.settings.get()
-        if lastMasterValue == nil || !masterMixed { lastMasterValue = masterValue }
+        if !active.isEmpty, lastMasterValue == nil || !masterMixed {
+            lastMasterValue = masterValue
+        }
     }
 
     /// Non-excluded, controllable displays (what sliders and keys touch).
@@ -49,16 +51,16 @@ final class AppModel: ObservableObject {
     var masterDisplayValue: Float { masterMixed ? (lastMasterValue ?? masterValue) : masterValue }
 
     func setBrightness(id: CGDirectDisplayID, value: Float) {
-        controller?.apply(id: id, value: value)
-        if let i = displays.firstIndex(where: { $0.id == id }) {
-            displays[i].brightness = value
-        }
+        controller.apply(id: id, value: value)
+        refresh()
         onAdjust?()
     }
 
     func setAll(value: Float) {
         lastMasterValue = value
-        for display in active { setBrightness(id: display.id, value: value) }
+        controller.applyAll(value: value)
+        refresh()
+        onAdjust?()
     }
 
     func updateSettings(_ mutate: (inout Settings) -> Void) {
@@ -113,10 +115,14 @@ final class AppModel: ObservableObject {
     func sunsetLine(permitted: Bool) -> String {
         guard permitted else { return "Needs Location Services to know where you are." }
         guard let here = LocationOnce.shared.coordinate else {
+            if LocationOnce.shared.isDenied {
+                return "Follows sunset and sunrise where you are."
+            }
+            if LocationOnce.shared.isUnavailable {
+                return "Location unavailable. Check Location Services, then reopen Luma."
+            }
             LocationOnce.shared.request { [weak self] in self?.objectWillChange.send() }
-            return LocationOnce.shared.isDenied
-                ? "Follows sunset and sunrise where you are."
-                : "Finding sunset where you are\u{2026}"
+            return "Finding sunset where you are\u{2026}"
         }
         guard let solar = SolarTimes.riseAndSet(latitude: here.latitude,
                                                 longitude: here.longitude, on: Date()) else {
@@ -147,8 +153,7 @@ final class AppModel: ObservableObject {
 
     /// Sub-zero changes the slider→hardware mapping, so re-apply live levels.
     func setSubZero(_ on: Bool) {
-        updateSettings { $0.subZero = on }
-        controller?.reapplyAllLevels()
+        controller.setSubZero(on)
     }
 
     // MARK: - Settings menu
@@ -159,17 +164,28 @@ final class AppModel: ObservableObject {
     var profileNames: [String] { ProfileStore.load().names }
 
     func applyProfile(_ name: String) {
-        controller?.applyProfile(name)
+        controller.applyProfile(name)
         refresh()
     }
 
-    func refreshDisplays() { controller?.scheduleRescan() }
+    func deleteProfileDialog(_ name: String) {
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(name)”?"
+        alert.informativeText = "This cannot be undone."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        controller.deleteProfile(name)
+        objectWillChange.send()
+    }
+
+    func refreshDisplays() { controller.scheduleRescan() }
 
     func copyDiagnostics() { Diagnostics.copyToClipboard(store: store) }
 
     func saveProfileDialog() {
         guard let name = promptForProfileName() else { return }
-        controller?.saveProfile(name)
+        controller.saveProfile(name)
         objectWillChange.send()
     }
 }
@@ -216,9 +232,18 @@ struct PopoverView: View {
                 }
                 if model.active.isEmpty { emptyState }
                 ForEach(model.active) { display in
-                    sliderRow(icon: display.builtin ? "laptopcomputer" : "display",
-                              label: display.name, value: display.brightness) {
-                        model.setBrightness(id: display.id, value: $0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        sliderRow(icon: display.builtin ? "laptopcomputer" : "display",
+                                  label: display.name, value: display.brightness) {
+                            model.setBrightness(id: display.id, value: $0)
+                        }
+                        if display.writeFailed {
+                            Label("Last change failed — check DDC/CI or reconnect",
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.orange)
+                                .accessibilityLabel("Brightness change failed for \(display.name)")
+                        }
                     }
                 }
             }
@@ -244,11 +269,18 @@ struct PopoverView: View {
                 divider
                 toggleRow("Launch at login", isOn: Binding(
                     get: { model.launchAtLogin },
-                    set: { LaunchAtLogin.set(enabled: $0); model.launchAtLogin = $0 }))
+                    set: {
+                        _ = LaunchAtLogin.set(enabled: $0)
+                        model.launchAtLogin = LaunchAtLogin.isEnabled
+                    }))
                 divider
                 toggleRow("F14 / F15 as brightness keys", isOn: Binding(
                     get: { model.settings.legacyFKeys },
                     set: { on in model.updateSettings { $0.legacyFKeys = on } }))
+                divider
+                toggleRow("Allow luma:// automation", isOn: Binding(
+                    get: { model.settings.automationEnabled },
+                    set: { on in model.updateSettings { $0.automationEnabled = on } }))
             }
 
             footer
@@ -287,7 +319,10 @@ struct PopoverView: View {
         Menu {
             Section("Profiles") {
                 ForEach(model.profileNames, id: \.self) { name in
-                    Button(name) { model.applyProfile(name) }
+                    Menu(name) {
+                        Button("Apply") { model.applyProfile(name) }
+                        Button("Delete", role: .destructive) { model.deleteProfileDialog(name) }
+                    }
                 }
                 Button("Save Current as Profile…") { model.saveProfileDialog() }
             }
@@ -361,7 +396,7 @@ struct PopoverView: View {
                 Text("Nothing here responds to brightness control yet.")
                     .font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.55))
             }
-            Button(action: { model.controller?.scheduleRescan() }) {
+            Button(action: { model.controller.scheduleRescan() }) {
                 Text("Reconnect").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.inkOnWarm)
                     .padding(.horizontal, 12).padding(.vertical, 4)
                     .background(Capsule().fill(LinearGradient(colors: [.warmHot, .warm], startPoint: .top, endPoint: .bottom)))
@@ -436,6 +471,7 @@ struct PopoverView: View {
                 }
             }
             .toggleStyle(WarmToggle())
+            .panelRowHover()
 
             Group {
                 if warmth.enabled {
@@ -452,6 +488,7 @@ struct PopoverView: View {
                                 model.setWarmStrength($0)
                             }
                         }
+                        .panelRowHover()
 
                         labeledSegment("SCHEDULE", selection: warmth.mode,
                             options: [(NightShift.Mode.manual, "None"),
@@ -560,6 +597,7 @@ struct PopoverView: View {
             BrightnessSlider(value: value, label: "\(label) brightness",
                              mixed: mixed, onChange: onChange)
         }
+        .panelRowHover()
     }
 
     private func labeledSegment<T: Hashable>(_ label: String, selection: T,
@@ -569,6 +607,7 @@ struct PopoverView: View {
                 .foregroundStyle(Color.primary.opacity(0.55))
             SegmentedPicker(label: label, options: options, selection: selection, onPick: onPick)
         }
+        .panelRowHover()
     }
 
     private func toggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
@@ -576,6 +615,7 @@ struct PopoverView: View {
             Text(label).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.primary.opacity(0.92))
         }
         .toggleStyle(WarmToggle())
+        .panelRowHover()
     }
 
     @ViewBuilder
@@ -584,6 +624,27 @@ struct PopoverView: View {
             .padding(9)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+    }
+}
+
+private extension View {
+    func panelRowHover() -> some View { modifier(PanelRowHover()) }
+}
+
+private struct PanelRowHover: ViewModifier {
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.055 : 0))
+                    .padding(.horizontal, -5)
+                    .padding(.vertical, -3)
+            )
+            .onHover { isHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 
@@ -677,6 +738,8 @@ private struct BrightnessSlider: View {
     var highlighted = true
     var onChange: (Float) -> Void
     @State private var lastDetent: Int = -1
+    @State private var lastSentAt: TimeInterval = 0
+    @State private var pendingDragValue: Float?
 
     var body: some View {
         GeometryReader { geo in
@@ -726,9 +789,21 @@ private struct BrightnessSlider: View {
                         lastDetent = detent
                         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                     }
+                    pendingDragValue = v
+                    let now = ProcessInfo.processInfo.systemUptime
+                    guard now - lastSentAt >= 1.0 / 60.0 else { return }
+                    lastSentAt = now
+                    pendingDragValue = nil
                     onChange(v)
                 }
-                .onEnded { _ in lastDetent = -1 }
+                .onEnded { _ in
+                    // Always deliver the trailing sample even when the final
+                    // pointer event landed inside the display-rate window.
+                    if let value = pendingDragValue { onChange(value) }
+                    pendingDragValue = nil
+                    lastSentAt = 0
+                    lastDetent = -1
+                }
             )
         }
         .frame(height: 23)

@@ -26,8 +26,17 @@ enum LumaCommand {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func query(_ key: String) -> String? { items.first { $0.name == key }?.value }
         func level(_ s: String?) -> Float? {
-            guard let n = s.flatMap({ Float($0) }) else { return nil }
-            return min(1, max(0, n > 1 ? n / 100 : n)) // accept 0–1 or 0–100
+            guard let n = s.flatMap(Float.init), n.isFinite, (0...100).contains(n) else {
+                return nil
+            }
+            return n / 100
+        }
+        func boolean(_ s: String) -> Bool? {
+            switch s.lowercased() {
+            case "true", "1": return true
+            case "false", "0": return false
+            default: return nil
+            }
         }
 
         switch action {
@@ -38,14 +47,26 @@ enum LumaCommand {
         case "up": return .step(up: true)
         case "down": return .step(up: false)
         case "profile":
-            let name = query("name") ?? url.pathComponents.dropFirst().first
-            return name.map { .profile($0) }
+            let path = url.pathComponents.dropFirst().joined(separator: "/")
+            let name = query("name") ?? (path.isEmpty ? nil : path)
+            return name.flatMap { $0.isEmpty ? nil : .profile($0) }
         case "pause":
-            if let on = query("on") { return .pause(on == "true" || on == "1") }
+            if let raw = query("on") {
+                guard let on = boolean(raw) else { return nil }
+                return .pause(on)
+            }
             return .pause(nil)
         case "warm":
-            let lvl = level(query("level"))
-            let on = query("on").map { $0 == "true" || $0 == "1" }
+            let rawLevel = query("level")
+            let lvl = level(rawLevel)
+            if rawLevel != nil, lvl == nil { return nil }
+            let on: Bool?
+            if let raw = query("on") {
+                guard let parsed = boolean(raw) else { return nil }
+                on = parsed
+            } else {
+                on = nil
+            }
             // Bare luma://warm toggles; a level implies you want it on.
             return .warm(level: lvl, on: lvl == nil && on == nil ? nil : (on ?? true))
         default:

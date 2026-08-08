@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Validate metadata
+        run: plutil -lint Luma/Resources/Info.plist
+      - name: Run tests
+        run: swift test --package-path Luma -Xswiftc -warnings-as-errors
+      - name: Build and verify anonymous release
+        run: |
+          make -C Luma release SWIFT_FLAGS="-Xswiftc -Osize -Xswiftc -warnings-as-errors"
+          release_dir="Luma/build/release-out"
+          release_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Luma/Resources/Info.plist)"
+          test -f "$release_dir/READY"
+          grep -Fx "Luma v$release_version anonymous release artifacts verified" "$release_dir/READY"
+          test -f "$release_dir/Luma-$release_version.dmg"
+          test -f "$release_dir/Luma-$release_version.zip"
+          (cd "$release_dir" && shasum -a 256 -c "Luma-$release_version.sha256")
+          codesign --verify --deep --strict --verbose=2 Luma/build/Luma.app
+          test -f Luma/build/Luma.app/Contents/Resources/LICENSE.txt
+      - name: Audit Swift 6 concurrency migration
+        continue-on-error: true
+        run: >-
+          swift build --package-path Luma -c release
+          -Xswiftc -Osize
+          -Xswiftc -strict-concurrency=complete
+          -Xswiftc -warn-concurrency

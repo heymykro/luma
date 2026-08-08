@@ -6,15 +6,18 @@ enum LaunchAtLogin {
         SMAppService.mainApp.status == .enabled
     }
 
-    static func set(enabled: Bool) {
+    @discardableResult
+    static func set(enabled: Bool) -> Bool {
         do {
             if enabled {
                 try SMAppService.mainApp.register()
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            return isEnabled == enabled
         } catch {
             NSLog("[luma] launch-at-login toggle failed: \(error)")
+            return false
         }
     }
 }

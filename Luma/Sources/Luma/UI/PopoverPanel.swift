@@ -24,6 +24,7 @@ struct HUDBackground: NSViewRepresentable {
 final class PopoverPanel: NSPanel {
     private let model: AppModel
     private var clickMonitor: Any?
+    private var keyMonitor: Any?
     private var refreshTimer: Timer?
     /// Fired ~4x/sec while the panel is open so the sliders track brightness
     /// changed by anything (keys, knob, Control Center, auto-brightness) —
@@ -101,12 +102,21 @@ final class PopoverPanel: NSPanel {
         ) { [weak self] _ in
             self?.close()
         }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            self?.close()
+            return nil
+        }
     }
 
     override func close() {
         if let clickMonitor {
             NSEvent.removeMonitor(clickMonitor)
             self.clickMonitor = nil
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
         }
         refreshTimer?.invalidate()
         refreshTimer = nil

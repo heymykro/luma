@@ -147,9 +147,9 @@ enum NightShift {
     ///   8..15  fromTime  {hour: Int32, minute: Int32}
     ///   16..23 toTime    {hour: Int32, minute: Int32}
     ///
-    /// Read defensively: a shorter reply than 24 bytes means the layout moved
-    /// and we report "unsupported" rather than decode noise. The buffer is
-    /// oversized for the same reason, so a longer struct can't overflow us.
+    /// The private call has no length parameter. The extra space is compatibility
+    /// margin, not a proof against an arbitrary future ABI; strict field checks
+    /// below make layout drift fail closed instead of decoding plausible noise.
     static func status() -> Status? {
         guard isSupported, let c = client,
               let get = fn("getBlueLightStatus:", GetStatusFn.self) else { return nil }
@@ -160,13 +160,23 @@ enum NightShift {
         func int32(at offset: Int) -> Int32 {
             buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Int32.self) }
         }
+        let flags = buffer[0...2]
+        let fromHour = Int(int32(at: 8)), fromMinute = Int(int32(at: 12))
+        let toHour = Int(int32(at: 16)), toMinute = Int(int32(at: 20))
+        guard flags.allSatisfy({ $0 <= 1 }),
+              let mode = Mode(rawValue: int32(at: 4)),
+              (0...23).contains(fromHour), (0...59).contains(fromMinute),
+              (0...23).contains(toHour), (0...59).contains(toMinute) else {
+            Log.note("night shift: private status layout failed validation")
+            return nil
+        }
         var s = Status()
         s.active = buffer[0] == 1
         s.enabled = buffer[1] == 1
         s.sunSchedulePermitted = buffer[2] == 1
-        s.mode = Mode(rawValue: int32(at: 4)) ?? .manual
-        s.from = Time(hour: Int(int32(at: 8)), minute: Int(int32(at: 12)))
-        s.to = Time(hour: Int(int32(at: 16)), minute: Int(int32(at: 20)))
+        s.mode = mode
+        s.from = Time(hour: fromHour, minute: fromMinute)
+        s.to = Time(hour: toHour, minute: toMinute)
         return s
     }
 
