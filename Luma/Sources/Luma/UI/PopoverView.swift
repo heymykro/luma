@@ -206,15 +206,30 @@ extension Color {
 /// appearance and accessibility settings; the brightness track stays custom
 /// because it also represents Luma's mixed-display state.
 struct PopoverView: View {
+    private enum Page { case controls, automation }
+
     @ObservedObject var model: AppModel
+    @State private var page: Page = .controls
 
     var body: some View {
         // One stable, top-origin root at every height. ViewThatFits swapped
         // the entire tree when Warmth crossed the screen-height threshold,
         // and NSHostingController briefly centred the new-height content in
         // the old-height window, making the otherwise fixed toggle slide.
-        ScrollView(.vertical) { panelContent }
+        ScrollView(.vertical) {
+            pageContent
+                .padding(10)
+                .frame(width: 304)
+                .tint(.warm)
+                .accentColor(.warm)
+                .environment(\.controlActiveState, .key)
+        }
             .frame(maxHeight: model.panelMaxHeight)
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
+        if page == .controls { panelContent } else { automationPage }
     }
 
     private var panelContent: some View {
@@ -281,24 +296,111 @@ struct PopoverView: View {
                     get: { model.settings.legacyFKeys },
                     set: { on in model.updateSettings { $0.legacyFKeys = on } }))
                 divider
-                toggleRow("Allow luma:// automation", isOn: Binding(
-                    get: { model.settings.automationEnabled },
-                    set: { on in model.updateSettings { $0.automationEnabled = on } }))
+                automationLink
             }
 
             footer
         }
-        .padding(10)
-        .frame(width: 304)
-        .tint(.warm)
-        .accentColor(.warm)
-        // The panel deliberately never becomes key, but visible controls are
-        // still active. Without this override AppKit mutes every selected
-        // segment and on-switch to grey as if the panel were disabled.
-        .environment(\.controlActiveState, .key)
     }
 
     // MARK: - Pieces
+
+    private var automationPage: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Button { page = .controls } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help("Back to controls")
+                Text("Automation").font(.headline.weight(.bold))
+                Spacer()
+                Text("luma://")
+                    .font(.caption.monospaced().weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+
+            panelSection {
+                toggleRow("Allow URL automation", isOn: Binding(
+                    get: { model.settings.automationEnabled },
+                    set: { on in model.updateSettings { $0.automationEnabled = on } }))
+                Text("Allows Shortcuts, Raycast and scripts to control Luma. Any local app can open these URLs, so it stays off by default.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            panelSection {
+                Text("QUICK COMMANDS")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                commandRow("Set all displays to 40%", "luma://set?level=40")
+                divider
+                commandRow("Increase brightness", "luma://up")
+                divider
+                commandRow("Decrease brightness", "luma://down")
+                divider
+                commandRow("Set warmth to 40%", "luma://warm?level=40")
+                divider
+                commandRow("Toggle pause", "luma://pause")
+                divider
+                commandRow("Apply a profile", "luma://profile/Movie")
+            }
+
+            Text("Select a command to copy it, then paste it into Open URL in Shortcuts, Raycast or a script.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 3)
+        }
+    }
+
+    private var automationLink: some View {
+        Button { page = .automation } label: {
+            HStack(spacing: 8) {
+                Text("Luma automation")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(model.settings.automationEnabled ? "On" : "Off")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(model.settings.automationEnabled ? Color.warm : Color.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .rowHover()
+    }
+
+    private func commandRow(_ title: String, _ command: String) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.medium))
+                    Text(command)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .rowHover()
+        .help("Copy \(command)")
+    }
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -476,7 +578,7 @@ struct PopoverView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.switch)
+            .toggleStyle(LumaSwitchStyle())
             .controlSize(.small)
             .tint(.warm)
 
@@ -623,7 +725,7 @@ struct PopoverView: View {
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-            .toggleStyle(.switch)
+            .toggleStyle(LumaSwitchStyle())
             .controlSize(.small)
             .tint(.warm)
             .frame(maxWidth: .infinity)
@@ -634,14 +736,77 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(9)
+            .sectionHover()
+    }
+}
+
+private extension View {
+    func sectionHover() -> some View { modifier(PanelSectionHover()) }
+    func rowHover() -> some View { modifier(PanelRowHover()) }
+}
+
+private struct PanelSectionHover: ViewModifier {
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.72 : 0.55))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 1)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(isHovered ? 1 : 0.65), lineWidth: 1)
             )
+            .onHover { isHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+private struct PanelRowHover: ViewModifier {
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.055 : 0))
+                    .padding(.horizontal, -5)
+                    .padding(.vertical, -3)
+            )
+            .onHover { isHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+/// AppKit does not expose a per-control accent for NSSwitch, and the native
+/// switch is muted inside this intentionally non-key panel. Keep its macOS
+/// dimensions and interaction while drawing Luma's explicit orange on-state.
+private struct LumaSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            Spacer(minLength: 8)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(configuration.isOn
+                          ? AnyShapeStyle(LinearGradient(colors: [.warmHot, .warm],
+                                                         startPoint: .top, endPoint: .bottom))
+                          : AnyShapeStyle(Color.primary.opacity(0.13)))
+                    .overlay(Capsule().strokeBorder(
+                        Color.primary.opacity(configuration.isOn ? 0 : 0.12), lineWidth: 1))
+                    .frame(width: 42, height: 22)
+                Circle()
+                    .fill(.white)
+                    .frame(width: 18, height: 18)
+                    .shadow(color: .black.opacity(0.24), radius: 1.5, y: 0.5)
+                    .offset(x: configuration.isOn ? 22 : 2)
+            }
+            .frame(width: 42, height: 22)
+            .animation(.easeOut(duration: 0.16), value: configuration.isOn)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { configuration.$isOn.wrappedValue.toggle() }
     }
 }
 
