@@ -111,7 +111,8 @@ enum TrayMenu {
         menu.addItem(.separator())
 
         let hudMenu = NSMenu()
-        for (label, position) in [("Top", HUDPosition.top), ("Left", .left), ("Right", .right)] {
+        for (label, position) in [("Top", HUDPosition.top), ("Top Right", .topRight),
+                                  ("Left", .left), ("Right", .right)] {
             let entry = item(label, action: #selector(MenuActions.setHUD(_:)), target: act)
             entry.representedObject = position
             entry.state = settings.hudPosition == position ? .on : .off

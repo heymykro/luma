@@ -102,6 +102,16 @@ final class LumaTests: XCTestCase {
         ).automationEnabled)
     }
 
+    func testTopRightHUDPositionPersists() throws {
+        let settings = try JSONDecoder().decode(
+            Settings.self, from: Data(#"{"hudPosition":"top-right"}"#.utf8)
+        )
+        XCTAssertEqual(settings.hudPosition, .topRight)
+        XCTAssertEqual(try JSONDecoder().decode(
+            Settings.self, from: JSONEncoder().encode(settings)
+        ).hudPosition, .topRight)
+    }
+
     func testCommandParsing() throws {
         func setLevel(_ value: String) throws -> Float {
             guard case let .setAll(level)? = LumaCommand.parse(

@@ -95,13 +95,32 @@ final class HUDController {
                 }
             } else {
                 let bounds = DisplayManager.bounds(id)
-                let size = position == .top ? Self.horizontalSize : Self.verticalSize
+                let horizontal = position == .top || position == .topRight
+                let size = horizontal ? Self.horizontalSize : Self.verticalSize
+
+                // Use AppKit's visible frame for horizontal HUDs. It already
+                // accounts for the menu bar, notch-safe areas and Dock, and
+                // gives Top Right the same inset rhythm as system feedback.
+                if horizontal, let screen {
+                    let safe = screen.visibleFrame
+                    let x = position == .top
+                        ? safe.midX - size.width / 2
+                        : safe.maxX - size.width - 16
+                    let y = safe.maxY - size.height - 12
+                    window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height),
+                                    display: true)
+                    showWindow()
+                    return
+                }
+
                 // CG global coords are top-left origin; AppKit is bottom-left.
                 let primaryHeight = DisplayManager.bounds(CGMainDisplayID()).height
                 let cgOrigin: CGPoint
                 switch position {
                 case .top:
                     cgOrigin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.minY + 12)
+                case .topRight:
+                    cgOrigin = CGPoint(x: bounds.maxX - size.width - 16, y: bounds.minY + 12)
                 case .left:
                     cgOrigin = CGPoint(x: bounds.minX + 12, y: bounds.midY - size.height / 2)
                 case .right:
@@ -115,6 +134,10 @@ final class HUDController {
             }
         }
 
+        showWindow()
+    }
+
+    private func showWindow() {
         window.alphaValue = 1
         window.orderFrontRegardless()
 
@@ -137,7 +160,8 @@ final class HUDController {
 }
 
 /// Notch-style pill: sun glyph, a slim fill gauge, and the live percentage.
-/// Dark base + hairline border so it reads over any wallpaper.
+/// A physical-notch extension stays black; detached positions use adaptive
+/// system material so the HUD belongs in both Light and Dark appearances.
 private struct HUDView: View {
     @ObservedObject fileprivate var model: HUDController.Model
 
@@ -147,15 +171,18 @@ private struct HUDView: View {
         self.model = model
     }
 
+    private var horizontal: Bool { model.position == .top || model.position == .topRight }
+    private var foreground: Color { model.notch ? .white : .primary }
+
     var body: some View {
         Group {
-            if model.position == .top {
+            if horizontal {
                 HStack(spacing: 12) {
                     sun
                     gauge(vertical: false)
                     Text("\(percent)")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(foreground.opacity(0.85))
                         .frame(width: 26, alignment: .trailing)
                 }
                 .padding(.horizontal, 16)
@@ -164,7 +191,7 @@ private struct HUDView: View {
                 VStack(spacing: 11) {
                     Text("\(percent)")
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(foreground.opacity(0.85))
                     gauge(vertical: true)
                     sun
                 }
@@ -173,13 +200,21 @@ private struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(shape.fill(model.notch ? .black : .black.opacity(0.88)))
-        .overlay(model.notch ? nil : AnyView(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1)))
+        .background {
+            if model.notch { shape.fill(.black) }
+            else { shape.fill(.ultraThinMaterial) }
+        }
+        .overlay {
+            if !model.notch {
+                shape.stroke(Color.primary.opacity(0.14), lineWidth: 1)
+            }
+        }
+        .shadow(color: model.notch ? .clear : .black.opacity(0.28), radius: 12, y: 4)
         .animation(.easeOut(duration: 0.15), value: model.value)
         // Edge overshoot: a springy squash-and-settle keyed on the bump count.
         .scaleEffect(model.bump % 2 == 0
             ? CGSize(width: 1, height: 1)
-            : (model.position == .top ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
+            : (horizontal ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
         .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
     }
 
@@ -196,18 +231,18 @@ private struct HUDView: View {
     private var sun: some View {
         Image(systemName: "sun.max.fill")
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(foreground)
     }
 
-    /// A 7pt-thick rounded track with a white fill; grows left→right or
-    /// bottom→top. Minimum length keeps the fill visible near 0%.
+    /// A 7pt-thick rounded track using the current adaptive foreground; grows
+    /// left→right or bottom→top. Minimum length keeps it visible near 0%.
     private func gauge(vertical: Bool) -> some View {
         GeometryReader { geo in
             let full = vertical ? geo.size.height : geo.size.width
             let fill = max(7, full * CGFloat(model.value))
             ZStack(alignment: vertical ? .bottom : .leading) {
-                Capsule().fill(.white.opacity(0.22))
-                Capsule().fill(.white)
+                Capsule().fill(foreground.opacity(0.22))
+                Capsule().fill(foreground)
                     .frame(width: vertical ? nil : fill, height: vertical ? fill : nil)
             }
         }

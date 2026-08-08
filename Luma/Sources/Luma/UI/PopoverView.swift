@@ -273,7 +273,8 @@ struct PopoverView: View {
                     options: [(KeyMode.all, "All Displays"), (.underMouse, "Under Pointer")]) { mode in
                         model.updateSettings { $0.keyMode = mode } }
                 labeledSegment("HUD POSITION", selection: model.settings.hudPosition,
-                    options: [(HUDPosition.top, "Top"), (.left, "Left"), (.right, "Right")]) { pos in
+                    options: [(HUDPosition.top, "Top"), (.topRight, "Top Right"),
+                              (.left, "Left"), (.right, "Right")]) { pos in
                         model.updateSettings { $0.hudPosition = pos } }
                 labeledSegment("HOLD TO FLIP ROUTING", selection: model.settings.flipModifier,
                     options: FlipModifier.allCases.map { ($0, $0.symbol) }) { mod in
@@ -858,7 +859,7 @@ private struct BrightnessSlider: View {
                     .foregroundStyle(active ? Color.inkOnWarm.opacity(0.75) : Color.secondary)
                     .padding(.leading, 7)
                 Circle()
-                    .fill(Color(nsColor: .controlColor))
+                    .fill(.white)
                     .overlay(Circle().strokeBorder(
                         Color(nsColor: .separatorColor), lineWidth: 1))
                     .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
