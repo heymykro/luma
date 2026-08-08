@@ -40,7 +40,16 @@ final class HUDController {
         window.ignoresMouseEvents = true
         window.level = .popUpMenu
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.contentView = NSHostingView(rootView: HUDView(model: model))
+        let content = NSHostingView(rootView: HUDView(model: model))
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .clear
+            glass.cornerRadius = 24
+            glass.contentView = content
+            window.contentView = glass
+        } else {
+            window.contentView = content
+        }
     }
 
     /// Show/refresh the pill on the display under the pointer. Main thread.
@@ -162,7 +171,7 @@ private struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .hudGlass()
+        .hudSurface()
         .animation(.easeOut(duration: 0.15), value: model.value)
         // Edge overshoot: a springy squash-and-settle keyed on the bump count.
         .scaleEffect(model.bump % 2 == 0
@@ -195,9 +204,9 @@ private struct HUDView: View {
 
 private extension View {
     @ViewBuilder
-    func hudGlass() -> some View {
+    func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
-            glassEffect(.regular, in: Capsule())
+            self
         } else {
             background(Capsule().fill(.ultraThinMaterial))
                 .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 1))
