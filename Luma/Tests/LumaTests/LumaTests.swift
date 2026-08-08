@@ -112,6 +112,14 @@ final class LumaTests: XCTestCase {
         ).hudPosition, .topRight)
     }
 
+    func testHUDDragMapping() {
+        XCTAssertEqual(HUDController.draggedValue(from: 0.5, translation: 50, travel: 200), 0.75)
+        XCTAssertEqual(HUDController.draggedValue(from: 0.5, translation: -50, travel: 200), 0.25)
+        XCTAssertEqual(HUDController.draggedValue(from: 0.9, translation: 50, travel: 100), 1)
+        XCTAssertEqual(HUDController.draggedValue(from: 0.1, translation: -50, travel: 100), 0)
+        XCTAssertEqual(HUDController.draggedValue(from: 0.4, translation: 20, travel: 0), 0.4)
+    }
+
     func testCommandParsing() throws {
         func setLevel(_ value: String) throws -> Float {
             guard case let .setAll(level)? = LumaCommand.parse(

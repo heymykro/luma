@@ -1,9 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The brightness pill: a click-through borderless window shown
-/// on the display under the pointer whenever keys/knob/scroll change
-/// brightness, auto-hidden after a beat.
+/// The brightness pill: a non-activating borderless window shown on the
+/// display under the pointer. It auto-hides unless hovered or dragged.
 final class HUDController {
     fileprivate final class Model: ObservableObject {
         @Published var value: Float = 0.5
@@ -19,15 +18,24 @@ final class HUDController {
         }
     }
 
-    private static let horizontalSize = NSSize(width: 236, height: 46)
-    private static let verticalSize = NSSize(width: 48, height: 200)
+    fileprivate static let horizontalSize = NSSize(width: 236, height: 46)
+    fileprivate static let verticalSize = NSSize(width: 48, height: 200)
+
+    static func draggedValue(from start: Float, translation: CGFloat, travel: CGFloat) -> Float {
+        guard travel > 0 else { return start }
+        return min(max(start + Float(translation / travel), 0), 1)
+    }
 
     private let store: Store
+    private let controller: BrightnessController
     private let model = Model()
     private let window: NSWindow
+    private var pointerInside = false
+    private var dragging = false
 
-    init(store: Store) {
+    init(store: Store, controller: BrightnessController) {
         self.store = store
+        self.controller = controller
         window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.horizontalSize),
             styleMask: .borderless,
@@ -37,10 +45,16 @@ final class HUDController {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.ignoresMouseEvents = true
+        window.ignoresMouseEvents = false
+        window.acceptsMouseMovedEvents = true
         window.level = .popUpMenu
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let content = NSHostingView(rootView: HUDView(model: model))
+        let content = NSHostingView(rootView: HUDView(
+            model: model,
+            onHover: { [weak self] in self?.setPointerInside($0) },
+            onDragging: { [weak self] in self?.setDragging($0) },
+            onDrag: { [weak self] in self?.setBrightnessFromHUD($0) }
+        ))
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
             glass.style = .clear
@@ -113,19 +127,55 @@ final class HUDController {
     private func showWindow() {
         window.alphaValue = 1
         window.orderFrontRegardless()
+        // Long enough to reach the HUD with the pointer; hover then holds it.
+        scheduleHide(after: 2.0)
+    }
 
-        // Auto-hide, generation-guarded so a new keypress cancels the fade.
-        let gen = store.hudGen.withLock { g -> UInt64 in
-            g += 1
-            return g
+    private func setPointerInside(_ inside: Bool) {
+        pointerInside = inside
+        if inside { keepVisible() }
+        else if !dragging { scheduleHide(after: 0.65) }
+    }
+
+    private func setDragging(_ active: Bool) {
+        dragging = active
+        if active { keepVisible() }
+        else if !pointerInside { scheduleHide(after: 0.65) }
+    }
+
+    private func setBrightnessFromHUD(_ target: Float) {
+        guard !store.paused.get() else { return }
+        let delta = target - model.value
+        guard abs(delta) > 0.0001,
+              let applied = controller.adjust(delta: delta, invertRouting: false) else { return }
+        model.value = applied
+        lastValue = applied
+    }
+
+    private func keepVisible() {
+        _ = nextGeneration()
+        window.alphaValue = 1
+        window.orderFrontRegardless()
+    }
+
+    private func nextGeneration() -> UInt64 {
+        store.hudGen.withLock { generation in
+            generation += 1
+            return generation
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            guard let self, self.store.hudGen.get() == gen else { return }
+    }
+
+    private func scheduleHide(after delay: TimeInterval) {
+        let generation = nextGeneration()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.store.hudGen.get() == generation,
+                  !self.pointerInside, !self.dragging else { return }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.25
                 self.window.animator().alphaValue = 0
             } completionHandler: { [weak self] in
-                guard let self, self.store.hudGen.get() == gen else { return }
+                guard let self, self.store.hudGen.get() == generation,
+                      !self.pointerInside, !self.dragging else { return }
                 self.window.orderOut(nil)
             }
         }
@@ -135,11 +185,24 @@ final class HUDController {
 /// System-material pill: sun glyph, a slim fill gauge, and live percentage.
 private struct HUDView: View {
     @ObservedObject fileprivate var model: HUDController.Model
+    let onHover: (Bool) -> Void
+    let onDragging: (Bool) -> Void
+    let onDrag: (Float) -> Void
+    @State private var dragStart: Float?
+    @State private var lastDetent = -1
+    @State private var lastSentAt: TimeInterval = 0
+    @State private var pendingDragValue: Float?
 
     private var percent: Int { Int((model.value * 100).rounded()) }
 
-    fileprivate init(model: HUDController.Model) {
+    fileprivate init(model: HUDController.Model,
+                     onHover: @escaping (Bool) -> Void,
+                     onDragging: @escaping (Bool) -> Void,
+                     onDrag: @escaping (Float) -> Void) {
         self.model = model
+        self.onHover = onHover
+        self.onDragging = onDragging
+        self.onDrag = onDrag
     }
 
     private var horizontal: Bool { model.position == .top || model.position == .topRight }
@@ -178,6 +241,61 @@ private struct HUDView: View {
             ? CGSize(width: 1, height: 1)
             : (horizontal ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
         .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
+        .contentShape(Capsule())
+        .onHover { inside in
+            onHover(inside)
+            (inside ? (horizontal ? NSCursor.resizeLeftRight : .resizeUpDown) : .arrow).set()
+        }
+        .gesture(dragGesture)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Brightness")
+        .accessibilityValue("\(percent) percent")
+        .accessibilityHint(horizontal ? "Drag left or right to adjust" : "Drag up or down to adjust")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onDrag(min(1, model.value + 1.0 / 16))
+            case .decrement: onDrag(max(0, model.value - 1.0 / 16))
+            @unknown default: break
+            }
+        }
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                if dragStart == nil {
+                    dragStart = model.value
+                    lastDetent = Int((model.value * 4).rounded())
+                    onDragging(true)
+                }
+                guard let dragStart else { return }
+                let translation = horizontal ? drag.translation.width : -drag.translation.height
+                let travel = horizontal
+                    ? HUDController.horizontalSize.width
+                    : HUDController.verticalSize.height
+                let value = HUDController.draggedValue(
+                    from: dragStart, translation: translation, travel: travel
+                )
+                let detent = Int((value * 4).rounded())
+                if detent != lastDetent {
+                    lastDetent = detent
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+                pendingDragValue = value
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - lastSentAt >= 1.0 / 60.0 else { return }
+                lastSentAt = now
+                pendingDragValue = nil
+                onDrag(value)
+            }
+            .onEnded { _ in
+                if let pendingDragValue { onDrag(pendingDragValue) }
+                dragStart = nil
+                lastDetent = -1
+                lastSentAt = 0
+                pendingDragValue = nil
+                onDragging(false)
+            }
     }
 
     private var sun: some View {

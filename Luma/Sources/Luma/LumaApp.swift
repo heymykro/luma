@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         store = Store()
         controller = BrightnessController(store: store, ddc: DDCWorker())
-        hud = HUDController(store: store)
+        hud = HUDController(store: store, controller: controller)
         model = AppModel(store: store, controller: controller)
 
         let popover = PopoverPanel(model: model)
