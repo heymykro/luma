@@ -18,8 +18,8 @@ final class HUDController {
         }
     }
 
-    fileprivate static let horizontalSize = NSSize(width: 236, height: 46)
-    fileprivate static let verticalSize = NSSize(width: 48, height: 200)
+    fileprivate static let horizontalSize = NSSize(width: 292, height: 72)
+    fileprivate static let verticalSize = NSSize(width: 58, height: 220)
 
     static func draggedValue(from start: Float, translation: CGFloat, travel: CGFloat) -> Float {
         guard travel > 0 else { return start }
@@ -44,7 +44,7 @@ final class HUDController {
         )
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.hasShadow = false
+        window.hasShadow = true
         window.ignoresMouseEvents = false
         window.acceptsMouseMovedEvents = true
         window.level = .popUpMenu
@@ -57,8 +57,8 @@ final class HUDController {
         ))
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
-            glass.style = .clear
-            glass.cornerRadius = 24
+            glass.style = .regular
+            glass.cornerRadius = 26
             glass.contentView = content
             window.contentView = glass
         } else {
@@ -182,7 +182,7 @@ final class HUDController {
     }
 }
 
-/// System-material pill: sun glyph, a slim fill gauge, and live percentage.
+/// Native-style Display HUD: title plus a min-to-max brightness gauge.
 private struct HUDView: View {
     @ObservedObject fileprivate var model: HUDController.Model
     let onHover: (Bool) -> Void
@@ -211,26 +211,25 @@ private struct HUDView: View {
     var body: some View {
         Group {
             if horizontal {
-                HStack(spacing: 12) {
-                    sun
-                    gauge(vertical: false)
-                    Text("\(percent)")
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(foreground.opacity(0.85))
-                        .frame(width: 26, alignment: .trailing)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Display")
+                        .font(.system(size: 14, weight: .bold))
+                    HStack(spacing: 9) {
+                        sun("sun.min.fill", size: 14)
+                        gauge(vertical: false)
+                        sun("sun.max.fill", size: 18)
+                    }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.vertical, 11)
             } else {
-                VStack(spacing: 11) {
-                    Text("\(percent)")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(foreground.opacity(0.85))
+                VStack(spacing: 12) {
+                    sun("sun.max.fill", size: 18)
                     gauge(vertical: true)
-                    sun
+                    sun("sun.min.fill", size: 14)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 15)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 17)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -298,18 +297,17 @@ private struct HUDView: View {
             }
     }
 
-    private var sun: some View {
-        Image(systemName: "sun.max.fill")
-            .font(.system(size: 15, weight: .medium))
+    private func sun(_ name: String, size: CGFloat) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: .semibold))
             .foregroundStyle(foreground)
     }
 
-    /// A 7pt-thick rounded track using the current adaptive foreground; grows
-    /// left→right or bottom→top. Minimum length keeps it visible near 0%.
+    /// Solid white progress over the system's subdued white track.
     private func gauge(vertical: Bool) -> some View {
         GeometryReader { geo in
             let full = vertical ? geo.size.height : geo.size.width
-            let fill = max(7, full * CGFloat(model.value))
+            let fill = max(4, full * CGFloat(model.value))
             ZStack(alignment: vertical ? .bottom : .leading) {
                 Capsule().fill(Color.white.opacity(0.26))
                 Capsule().fill(Color.white)
@@ -317,7 +315,7 @@ private struct HUDView: View {
                     .frame(width: vertical ? nil : fill, height: vertical ? fill : nil)
             }
         }
-        .frame(width: vertical ? 7 : nil, height: vertical ? nil : 7)
+        .frame(width: vertical ? 4 : nil, height: vertical ? nil : 4)
     }
 }
 
@@ -327,8 +325,10 @@ private extension View {
         if #available(macOS 26.0, *) {
             self
         } else {
-            background(Capsule().fill(.ultraThinMaterial))
-                .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 1))
+            background(RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(.ultraThinMaterial))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(Color.primary.opacity(0.14), lineWidth: 1))
                 .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
         }
     }

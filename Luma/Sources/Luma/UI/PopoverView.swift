@@ -211,7 +211,15 @@ struct PopoverView: View {
     @ObservedObject var model: AppModel
     @State private var page: Page = .controls
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if #available(macOS 13.3, *) {
+            panelScroll.scrollBounceBehavior(.basedOnSize)
+        } else {
+            panelScroll
+        }
+    }
+
+    private var panelScroll: some View {
         // One stable, top-origin root at every height. ViewThatFits swapped
         // the entire tree when Warmth crossed the screen-height threshold,
         // and NSHostingController briefly centred the new-height content in
@@ -224,7 +232,7 @@ struct PopoverView: View {
                 .accentColor(.warm)
                 .environment(\.controlActiveState, .key)
         }
-            .frame(maxHeight: model.panelMaxHeight)
+        .frame(maxHeight: model.panelMaxHeight)
     }
 
     @ViewBuilder
