@@ -18,9 +18,10 @@ final class HUDController {
         }
     }
 
-    fileprivate static let horizontalSize = NSSize(width: 292, height: 72)
+    fileprivate static let horizontalSize = NSSize(width: 304, height: 64)
     fileprivate static let verticalSize = NSSize(width: 58, height: 220)
     fileprivate static let glassMargin: CGFloat = 12
+    fileprivate static let cornerRadius: CGFloat = 30
 
     private static func windowSize(for surface: NSSize) -> NSSize {
         NSSize(width: surface.width + glassMargin * 2,
@@ -219,7 +220,7 @@ private struct HUDView: View {
                             .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundStyle(foreground.opacity(0.85))
                     }
-                    HStack(spacing: 9) {
+                    HStack(spacing: 6) {
                         sun("sun.min.fill", size: 14)
                         gauge(vertical: false)
                         sun("sun.max.fill", size: 18)
@@ -245,7 +246,10 @@ private struct HUDView: View {
             ? CGSize(width: 1, height: 1)
             : (horizontal ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
         .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(
+            cornerRadius: HUDController.cornerRadius,
+            style: .continuous
+        ))
         .onHover { inside in
             onHover(inside)
             (inside ? (horizontal ? NSCursor.resizeLeftRight : .resizeUpDown) : .arrow).set()
@@ -330,6 +334,7 @@ private extension View {
     func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
             glassEffect(.regular.interactive(), in: hudShape)
+                .overlay(hudShape.stroke(Color.primary.opacity(0.3), lineWidth: 0.75))
         } else {
             background(hudShape.fill(.ultraThinMaterial))
                 .overlay(hudShape
@@ -338,5 +343,7 @@ private extension View {
         }
     }
 
-    private var hudShape: Capsule { Capsule() }
+    private var hudShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: HUDController.cornerRadius, style: .continuous)
+    }
 }
