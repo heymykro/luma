@@ -212,8 +212,14 @@ private struct HUDView: View {
         Group {
             if horizontal {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("Display")
-                        .font(.system(size: 14, weight: .bold))
+                    HStack {
+                        Text("Display")
+                            .font(.system(size: 14, weight: .bold))
+                        Spacer()
+                        Text("\(percent)")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(foreground.opacity(0.85))
+                    }
                     HStack(spacing: 9) {
                         sun("sun.min.fill", size: 14)
                         gauge(vertical: false)
