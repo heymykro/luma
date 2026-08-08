@@ -230,7 +230,6 @@ struct PopoverView: View {
                 .frame(width: 304)
                 .tint(.warm)
                 .accentColor(.warm)
-                .environment(\.controlActiveState, .key)
         }
         .frame(maxHeight: model.panelMaxHeight)
     }
@@ -587,7 +586,7 @@ struct PopoverView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(LumaSwitchStyle())
+            .toggleStyle(.switch)
             .controlSize(.small)
             .tint(.warm)
 
@@ -638,9 +637,8 @@ struct PopoverView: View {
         }
     }
 
-    /// A text-entry DatePicker needs a field editor and would make this
-    /// non-activating panel steal focus. Menu pickers remain keyboard-free
-    /// while allowing direct selection instead of repeated stepping.
+    /// Compact native menu pickers allow direct selection without repeated
+    /// stepping and fit two schedule times on one row.
     private func timeField(_ label: String, _ time: NightShift.Time,
                            onChange: @escaping (NightShift.Time) -> Void) -> some View {
         let minutes = Array(Set(stride(from: 0, to: 60, by: 5)).union([time.minute])).sorted()
@@ -734,7 +732,7 @@ struct PopoverView: View {
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-            .toggleStyle(LumaSwitchStyle())
+            .toggleStyle(.switch)
             .controlSize(.small)
             .tint(.warm)
             .frame(maxWidth: .infinity)
@@ -742,34 +740,16 @@ struct PopoverView: View {
 
     @ViewBuilder
     private func panelSection<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) { content() }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(9)
-            .sectionHover()
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
 private extension View {
-    func sectionHover() -> some View { modifier(PanelSectionHover()) }
     func rowHover() -> some View { modifier(PanelRowHover()) }
-}
-
-private struct PanelSectionHover: ViewModifier {
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.72 : 0.55))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color(nsColor: .separatorColor).opacity(isHovered ? 1 : 0.65), lineWidth: 1)
-            )
-            .onHover { isHovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: isHovered)
-    }
 }
 
 private struct PanelRowHover: ViewModifier {
@@ -788,36 +768,6 @@ private struct PanelRowHover: ViewModifier {
     }
 }
 
-/// AppKit does not expose a per-control accent for NSSwitch, and the native
-/// switch is muted inside this intentionally non-key panel. Keep its macOS
-/// dimensions and interaction while drawing Luma's explicit orange on-state.
-private struct LumaSwitchStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
-            configuration.label
-            Spacer(minLength: 8)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(configuration.isOn
-                          ? AnyShapeStyle(LinearGradient(colors: [.warmHot, .warm],
-                                                         startPoint: .top, endPoint: .bottom))
-                          : AnyShapeStyle(Color.primary.opacity(0.13)))
-                    .overlay(Capsule().strokeBorder(
-                        Color.primary.opacity(configuration.isOn ? 0 : 0.12), lineWidth: 1))
-                    .frame(width: 42, height: 22)
-                Circle()
-                    .fill(.white)
-                    .frame(width: 18, height: 18)
-                    .shadow(color: .black.opacity(0.24), radius: 1.5, y: 0.5)
-                    .offset(x: configuration.isOn ? 22 : 2)
-            }
-            .frame(width: 42, height: 22)
-            .animation(.easeOut(duration: 0.16), value: configuration.isOn)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { configuration.$isOn.wrappedValue.toggle() }
-    }
-}
 
 /// Compact slider with a visible knob, draggable anywhere along its track.
 private struct BrightnessSlider: View {
