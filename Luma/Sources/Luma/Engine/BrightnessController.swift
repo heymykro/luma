@@ -372,10 +372,12 @@ final class BrightnessController {
     /// Whether a key press would actually change any display right now, under
     /// the given routing. Lets the tap pass the key through (native handling)
     /// instead of consuming it into a no-op.
-    func hasAdjustableTarget(invertRouting: Bool) -> Bool {
+    /// Runs inside the event-tap callback: lock-free reads of cached state and
+    /// the event's own location only, no WindowServer or hardware calls.
+    func hasAdjustableTarget(invertRouting: Bool, at location: CGPoint) -> Bool {
         var mode = store.settings.get().keyMode
         if invertRouting { mode = mode == .all ? .underMouse : .all }
-        let underMouse = mode == .all ? nil : DisplayManager.displayUnderMouse()
+        let underMouse = mode == .all ? nil : DisplayManager.display(at: location)
         return store.displays.get().contains {
             $0.backend != .none && !$0.excluded && (mode == .all || $0.id == underMouse)
         }

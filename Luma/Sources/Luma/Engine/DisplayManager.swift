@@ -108,6 +108,13 @@ enum DisplayManager {
         guard let location = CGEvent(source: nil)?.location else {
             return activeDisplayIDs().first
         }
+        return display(at: location)
+    }
+
+    /// The display containing a global point. The event-tap path passes the
+    /// event's own location so it never has to ask WindowServer for one
+    /// while WindowServer is waiting on the tap.
+    static func display(at location: CGPoint) -> CGDirectDisplayID? {
         let ids = activeDisplayIDs()
         return ids.first { bounds($0).contains(location) } ?? ids.first
     }

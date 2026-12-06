@@ -40,6 +40,14 @@ final class KeyTap {
     private var keySource: CFRunLoopSource?
     private var scrollSource: CFRunLoopSource?
     private var axWasTrusted = true
+    private var tapRunLoop: CFRunLoop?
+    /// The installed ports, readable from any thread so a revoke can kill
+    /// them without waiting for the tap thread.
+    private let livePorts = Locked<[CFMachPort]>([])
+    private let breaker = Locked(TapBreaker())
+    private static let slowCallbackNanos: UInt64 = 100_000_000 // 100 ms
+    /// Called on the main queue when the breaker trips and keys are paused.
+    var onTripped: (() -> Void)?
     /// Called on the main queue when Accessibility trust flips.
     var onAXChanged: ((Bool) -> Void)?
 
@@ -64,6 +72,7 @@ final class KeyTap {
     }
 
     private func run() {
+        tapRunLoop = CFRunLoopGetCurrent()
         // Poll until trust lands AND the tap actually creates. A freshly
         // granted trust can take a beat before tapCreate is allowed to succeed,
         // so we retry instead of dying — that beat used to leave keys dead
@@ -77,34 +86,87 @@ final class KeyTap {
         while !createTaps() { Thread.sleep(forTimeInterval: 1) }
         Log.note("brightness key tap active")
 
-        // Watchdog: re-enable taps the OS silently disabled, and — critically —
-        // fully recreate them when trust flips back on (re-enabling a port the
-        // OS invalidated on revoke does not resume delivery).
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+        // Revoking Accessibility while an active tap is installed freezes ALL
+        // keyboard and mouse input system-wide: WindowServer keeps routing
+        // events to a tap the process may no longer serve. The tap has to be
+        // gone the moment trust goes, not on a slow poll. macOS posts this
+        // notification whenever any app's Accessibility grant changes; trust
+        // can lag it slightly, so re-check over the next second.
+        DispatchQueue.main.async {
+            DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name("com.apple.accessibility.api"),
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                for delay in [0.0, 0.25, 0.75, 1.5] {
+                    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + delay) {
+                        self?.killTapsIfUntrusted()
+                    }
+                }
+            }
+        }
+
+        // Backstop for the notification, plus re-creating the taps after a
+        // re-grant (re-enabling a port the OS invalidated on revoke does not
+        // resume delivery). One trust check costs ~1 ms (12 ms worst seen).
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             let trusted = Accessibility.trusted
+            if !trusted { self.killTaps(reason: "accessibility revoked") }
             if trusted != self.axWasTrusted {
                 self.axWasTrusted = trusted
                 DispatchQueue.main.async { self.onAXChanged?(trusted) }
-                if trusted {
-                    Log.note("AX re-granted — recreating taps")
-                    _ = self.createTaps()
-                }
             }
-            for port in [self.keyPort, self.scrollPort] {
-                if let port, !CGEvent.tapIsEnabled(tap: port) {
-                    CGEvent.tapEnable(tap: port, enable: true)
-                }
+            // A killed port is invalid; drop our references to it here, on
+            // the thread that owns its run-loop source.
+            if let port = self.keyPort, !CFMachPortIsValid(port) { self.teardownTaps() }
+            if let port = self.scrollPort, !CFMachPortIsValid(port) { self.teardownTaps() }
+            // Resuming keyboard control (panel, menu or luma://pause) is how
+            // the user says "try again" after a trip.
+            if !self.store.paused.get() {
+                self.breaker.withLock { if $0.tripped { $0 = TapBreaker() } }
+            }
+            if !self.breaker.withLock({ $0.tripped }),
+               Self.needsTapRecreation(trusted: trusted,
+                                       hasKeyTap: self.keyPort != nil,
+                                       hasScrollTap: self.scrollPort != nil) {
+                // Permission propagation can outlast the first re-grant tick.
+                // Retry missing taps on later ticks instead of staying inert.
+                _ = self.createTaps()
             }
         }
         RunLoop.current.add(timer, forMode: .common)
         CFRunLoopRun()
     }
 
+    static func needsTapRecreation(trusted: Bool, hasKeyTap: Bool, hasScrollTap: Bool) -> Bool {
+        trusted && (!hasKeyTap || !hasScrollTap)
+    }
+
+    private func killTapsIfUntrusted() {
+        if !Accessibility.trusted { killTaps(reason: "accessibility revoked") }
+    }
+
+    /// Remove the taps from any thread, immediately. Disabling stops delivery
+    /// and invalidating the port detaches it from WindowServer for good; the
+    /// tap thread drops its references on its next tick.
+    private func killTaps(reason: String) {
+        let ports = livePorts.withLock { p -> [CFMachPort] in defer { p = [] }; return p }
+        guard !ports.isEmpty else { return }
+        for port in ports {
+            CGEvent.tapEnable(tap: port, enable: false)
+            CFMachPortInvalidate(port)
+        }
+        Log.note("key tap removed: \(reason)")
+        if let rl = tapRunLoop { CFRunLoopWakeUp(rl) }
+    }
+
     /// (Re)create both taps on the current run loop. Returns false only if the
     /// active key tap couldn't be made (trust not yet propagated).
     private func createTaps() -> Bool {
         teardownTaps()
+        // Never install an active tap without trust: that is the state that
+        // freezes input, so don't create it even for a moment.
+        guard Accessibility.trusted else { return false }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             Unmanaged<KeyTap>.fromOpaque(refcon!).takeUnretainedValue().handle(type: type, event: event)
@@ -130,28 +192,62 @@ final class KeyTap {
             scrollSource = CFMachPortCreateRunLoopSource(nil, sp, 0)
             CFRunLoopAddSource(rl, scrollSource, .commonModes)
         }
+        livePorts.set([keyPort, scrollPort].compactMap { $0 })
         return true
     }
 
     private func teardownTaps() {
+        livePorts.set([])
         let rl = CFRunLoopGetCurrent()
         for src in [keySource, scrollSource] where src != nil {
             CFRunLoopRemoveSource(rl, src, .commonModes)
         }
         for port in [keyPort, scrollPort] where port != nil {
             CGEvent.tapEnable(tap: port!, enable: false)
+            CFMachPortInvalidate(port!)
         }
         keyPort = nil; scrollPort = nil; keySource = nil; scrollSource = nil
+    }
+
+    /// macOS disabled a tap: it was too slow (timeout) or input was secured.
+    /// Re-enabling unconditionally would defeat the OS's own protection and
+    /// turn one stall into a repeating system-wide freeze, so re-enable only
+    /// with trust and only while the breaker allows it. Tripping it removes
+    /// the taps and pauses keyboard control until the user resumes.
+    private func tapWasDisabled(byTimeout: Bool) {
+        guard Accessibility.trusted else { killTaps(reason: "disabled without trust"); return }
+        let allow = byTimeout ? breaker.withLock { $0.strike(at: Date()) } : true
+        if allow {
+            for port in [keyPort, scrollPort] where port != nil {
+                CGEvent.tapEnable(tap: port!, enable: true)
+            }
+        } else {
+            trip(reason: "macOS disabled the key tap repeatedly")
+        }
+    }
+
+    private func trip(reason: String) {
+        killTaps(reason: reason)
+        store.paused.set(true)
+        store.notifyChanged()
+        DispatchQueue.main.async { self.onTripped?() }
     }
 
     // MARK: - Tap callback (runs on the tap thread, every matched event)
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            for port in [keyPort, scrollPort] where port != nil {
-                CGEvent.tapEnable(tap: port!, enable: true)
-            }
+            tapWasDisabled(byTimeout: type == .tapDisabledByTimeout)
             return Unmanaged.passUnretained(event)
+        }
+        // Every keystroke and click waits on this callback. A slow one counts
+        // against the same breaker as an OS timeout, before the OS has to act.
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            if DispatchTime.now().uptimeNanoseconds - started > Self.slowCallbackNanos,
+               !breaker.withLock({ $0.strike(at: Date()) }) {
+                trip(reason: "key tap callback stalled")
+            }
         }
         if store.paused.get() {
             return Unmanaged.passUnretained(event) // paused: pass through untouched
@@ -188,10 +284,9 @@ final class KeyTap {
         }
 
         // Scrolling over the tray icon adjusts brightness. Passed through
-        // (the menu bar doesn't scroll anyway); overTray is set by a tracking
-        // area on the status button — but exits aren't reliably delivered
-        // (menu tracking swallows them), so verify the pointer really is in a
-        // menu-bar strip and self-heal if not.
+        // (the menu bar doesn't scroll anyway). MenuBarExtra's label hover
+        // owns the flag, but menu tracking can swallow its exit event, so
+        // verify the pointer is still in the menu-bar strip and self-heal.
         if type == .scrollWheel, store.overTray.get() {
             if !DisplayManager.pointInMenuBar(event.location) {
                 store.overTray.set(false)
@@ -227,7 +322,7 @@ final class KeyTap {
         let fineMask = CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskShift.rawValue
         let suppressFlip = quarter && store.flipMask.get() & fineMask != 0
         let invert = suppressFlip ? false : flipHeld(event)
-        guard controller.hasAdjustableTarget(invertRouting: invert) else {
+        guard controller.hasAdjustableTarget(invertRouting: invert, at: event.location) else {
             return controller.usesUnderMouseRouting(invertRouting: invert)
                 ? nil
                 : Unmanaged.passUnretained(event)
@@ -256,5 +351,21 @@ final class KeyTap {
                 DispatchQueue.main.async { self.hud.show(value: value) }
             }
         }
+    }
+}
+
+/// Counts tap timeouts and stalls. Three within a minute and Luma stops
+/// intercepting rather than keep holding up every keystroke and click.
+struct TapBreaker {
+    static let limit = 3
+    static let window: TimeInterval = 60
+    private(set) var strikes: [Date] = []
+    private(set) var tripped = false
+
+    /// Records a strike; returns false once the breaker has tripped.
+    mutating func strike(at now: Date) -> Bool {
+        strikes = strikes.filter { now.timeIntervalSince($0) < Self.window } + [now]
+        if strikes.count >= Self.limit { tripped = true }
+        return !tripped
     }
 }

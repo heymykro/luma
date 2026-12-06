@@ -7,7 +7,15 @@ and Luma uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.2.0-beta.3] - 2026-08-08
+## [0.2.0-beta.3] - 2026-12-06
+
+_Fixes a system-wide keyboard and mouse freeze. Update from 0.2.0-beta.2 as soon as you can._
+
+### Fixed
+
+- **Revoking Accessibility while Luma was running froze all keyboard and mouse input until a restart.** Luma left its key interceptor installed after losing permission, and macOS kept routing input through it. Luma now removes the interceptor within moments of a revoke, never installs one without permission, and re-creates it only after access is granted again.
+- **A slow moment could turn into a repeating freeze.** When macOS switched off Luma's interceptor for being slow, Luma switched it straight back on. It now re-enables only a limited number of times; after three timeouts or stalls in a minute it removes itself and pauses keyboard control until you choose Resume.
+- The brightness-key handler no longer asks WindowServer for the pointer position while every keystroke waits on it; it uses the position carried by the event.
 
 ### Changed
 

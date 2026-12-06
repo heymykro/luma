@@ -3,6 +3,32 @@ import XCTest
 @testable import Luma
 
 final class LumaTests: XCTestCase {
+    func testTapBreakerTripsOnRepeatedStallsOnly() {
+        var breaker = TapBreaker()
+        let t0 = Date()
+        XCTAssertTrue(breaker.strike(at: t0))
+        XCTAssertTrue(breaker.strike(at: t0.addingTimeInterval(30)))
+        // Strikes age out of the window, so occasional stalls never trip it.
+        XCTAssertTrue(breaker.strike(at: t0.addingTimeInterval(95)))
+        XCTAssertFalse(breaker.tripped)
+        XCTAssertTrue(breaker.strike(at: t0.addingTimeInterval(100)))
+        // Third strike inside one minute trips, and it stays tripped.
+        XCTAssertFalse(breaker.strike(at: t0.addingTimeInterval(110)))
+        XCTAssertTrue(breaker.tripped)
+        XCTAssertFalse(breaker.strike(at: t0.addingTimeInterval(500)))
+    }
+
+    func testTapIsNeverRecreatedWithoutTrust() {
+        for hasKey in [false, true] {
+            for hasScroll in [false, true] {
+                XCTAssertFalse(KeyTap.needsTapRecreation(
+                    trusted: false, hasKeyTap: hasKey, hasScrollTap: hasScroll))
+            }
+        }
+        XCTAssertTrue(KeyTap.needsTapRecreation(trusted: true, hasKeyTap: false, hasScrollTap: true))
+        XCTAssertFalse(KeyTap.needsTapRecreation(trusted: true, hasKeyTap: true, hasScrollTap: true))
+    }
+
     func testSubZeroMapping() {
         let zero = BrightnessController.splitSubZero(0)
         XCTAssertEqual(zero.backlight, 0)
