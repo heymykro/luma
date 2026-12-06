@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreGraphics
 import Foundation
 
@@ -125,6 +126,15 @@ final class KeyTap {
             if !self.store.paused.get() {
                 self.breaker.withLock { if $0.tripped { $0 = TapBreaker() } }
             }
+            // Re-enable a tap macOS paused for user input, but only with trust
+            // and once no app holds Secure Input any more.
+            if trusted, !IsSecureEventInputEnabled(), !self.breaker.withLock({ $0.tripped }) {
+                for port in [self.keyPort, self.scrollPort] {
+                    if let port, CFMachPortIsValid(port), !CGEvent.tapIsEnabled(tap: port) {
+                        CGEvent.tapEnable(tap: port, enable: true)
+                    }
+                }
+            }
             if !self.breaker.withLock({ $0.tripped }),
                Self.needsTapRecreation(trusted: trusted,
                                        hasKeyTap: self.keyPort != nil,
@@ -216,8 +226,10 @@ final class KeyTap {
     /// the taps and pauses keyboard control until the user resumes.
     private func tapWasDisabled(byTimeout: Bool) {
         guard Accessibility.trusted else { killTaps(reason: "disabled without trust"); return }
-        let allow = byTimeout ? breaker.withLock { $0.strike(at: Date()) } : true
-        if allow {
+        // Disabled for user input (Secure Input, a password field): leave it
+        // off. The watchdog turns it back on once secure input has ended.
+        guard byTimeout else { return }
+        if breaker.withLock({ $0.strike(at: Date()) }) {
             for port in [keyPort, scrollPort] where port != nil {
                 CGEvent.tapEnable(tap: port!, enable: true)
             }
