@@ -20,6 +20,13 @@ and Luma uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Revoking Accessibility while Luma was running froze all keyboard and mouse input until a restart.** Luma left its key interceptor installed after losing permission, and macOS kept routing input through it. Luma now removes the interceptor within moments of a revoke, never installs one without permission, and re-creates it only after access is granted again.
+- **A slow moment could turn into a repeating freeze.** When macOS switched off Luma's interceptor for being slow, Luma switched it straight back on. It now re-enables only a limited number of times; after three timeouts or stalls in a minute it removes itself and pauses keyboard control until you choose Resume.
+- The brightness-key handler no longer asks WindowServer for the pointer position while every keystroke waits on it; it uses the position carried by the event.
+- Luma's safety checks moved off the thread that handles your keystrokes, and its scroll listener now runs only while the pointer is over the menu-bar icon instead of waking Luma for every scroll in every app.
+- A brightness key that Luma passes through to macOS now has its key-up passed through too.
+- After an automatic pause, the right-click menu offers **Resume Keyboard & Scroll Control**.
+- Scrolling over the menu-bar icon no longer stops working when the pointer is in the lower part of the icon on a notched display; the menu-bar height is now measured, not assumed.
 - Warmth and software dimming are repainted straight after wake, display wake and resolution changes; they could vanish until the panel was opened.
 - A software dim could stick on a display after its brightness was raised elsewhere, and warmth could leak onto displays Luma was told to leave alone.
 - One failed read after wake no longer demotes a working DDC monitor to software dimming.

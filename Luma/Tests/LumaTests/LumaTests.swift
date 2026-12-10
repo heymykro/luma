@@ -23,6 +23,17 @@ final class LumaTests: XCTestCase {
             trusted: true, hasKeyTap: true, hasScrollTap: true))
     }
 
+    func testTapIsNeverRecreatedWithoutTrust() {
+        for hasKey in [false, true] {
+            for hasScroll in [false, true] {
+                XCTAssertFalse(KeyTap.needsTapRecreation(
+                    trusted: false, hasKeyTap: hasKey, hasScrollTap: hasScroll))
+            }
+        }
+        XCTAssertTrue(KeyTap.needsTapRecreation(trusted: true, hasKeyTap: false, hasScrollTap: true))
+        XCTAssertFalse(KeyTap.needsTapRecreation(trusted: true, hasKeyTap: true, hasScrollTap: true))
+    }
+
     func testTapBreakerTripsOnRepeatedStallsOnly() {
         var breaker = TapBreaker()
         let t0 = Date()

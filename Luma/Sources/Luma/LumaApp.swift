@@ -469,8 +469,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         menu.addItem(presetsItem)
         menu.addItem(.separator())
 
-        let pause = menuItem("Pause Keyboard & Scroll Control", #selector(toggleQuickPause))
-        pause.state = store.paused.get() ? .on : .off
+        // The title carries the state, so a pause Luma applied itself (after
+        // repeated input stalls) has a visible way back.
+        let pause = menuItem(store.paused.get() ? "Resume Keyboard & Scroll Control"
+                                                : "Pause Keyboard & Scroll Control",
+                             #selector(toggleQuickPause))
         menu.addItem(pause)
         menu.addItem(menuItem("Refresh Displays", #selector(refreshQuickDisplays)))
         menu.addItem(menuItem("Copy Diagnostics", #selector(copyQuickDiagnostics)))
