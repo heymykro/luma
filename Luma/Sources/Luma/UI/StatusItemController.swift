@@ -13,6 +13,8 @@ final class StatusItemController: NSObject {
     /// NSMenuItem.target are both weak, so nothing else keeps it alive while
     /// the menu is open.
     private var menuActions: AnyObject?
+    /// Pointer entered or left the icon: the scroll tap is only on meanwhile.
+    var onHover: ((Bool) -> Void)?
 
     init(store: Store, controller: BrightnessController, popover: PopoverPanel, model: AppModel) {
         self.store = store
@@ -179,10 +181,12 @@ final class StatusItemController: NSObject {
     // exact selectors NSTrackingArea sends, or these never fire.
     @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
         store.overTray.set(true)
+        onHover?(true)
     }
 
     @objc(mouseExited:) func mouseExited(with event: NSEvent) {
         store.overTray.set(false)
+        onHover?(false)
     }
 
     @objc private func clicked() {

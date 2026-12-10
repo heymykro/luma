@@ -81,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Brightness key interception (waits for the Accessibility grant).
         keyTap = KeyTap(store: store, controller: controller, hud: hud)
         keyTap.onAXChanged = { [weak self] trusted in self?.model.axTrusted = trusted }
+        keyTap.onTripped = { Log.note("key tap breaker tripped — keyboard control paused") }
+        statusController.onHover = { [weak self] hovering in self?.keyTap.setScrollTapEnabled(hovering) }
         keyTap.start()
 
         // Ad-hoc signed and outside the App Store, so nothing tells a user

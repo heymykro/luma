@@ -105,8 +105,10 @@ enum TrayMenu {
         let modeMouse = item("Keys Adjust Display Under Mouse", action: #selector(MenuActions.modeMouse), target: act)
         modeMouse.state = settings.keyMode == .underMouse ? .on : .off
         menu.addItem(modeMouse)
-        let pause = item("Pause Luma", action: #selector(MenuActions.togglePause), target: act)
-        pause.state = store.paused.get() ? .on : .off
+        // The title carries the state, so a pause Luma applied itself (after
+        // repeated input stalls) has a visible way back.
+        let pause = item(store.paused.get() ? "Resume Luma" : "Pause Luma",
+                         action: #selector(MenuActions.togglePause), target: act)
         menu.addItem(pause)
         menu.addItem(.separator())
 
