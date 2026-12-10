@@ -11,9 +11,10 @@ small, free, open-source menu-bar app that just does the thing:
 - **Keyboard brightness keys work across supported displays**: route them to *all displays* or *the display under your mouse pointer*; hold a modifier (**⌥** by default, configurable: ⌥/⌃/⇧/⌘) to temporarily use the other routing.
 - **Multiple control paths**: built-in panels and supported Apple displays use Apple's native brightness path; compatible external monitors use DDC/CI on Apple Silicon.
 - Works with **any keyboard**: standard brightness keys (HID consumer usages), Apple-style media keys (including rotary knobs on QMK/VIA boards), and optional F14/F15 legacy keys.
-- **Warmth**: macOS Night Shift on a slider, with a master switch, sunset-to-sunrise or custom scheduling, a temporary **Warm now** override, and tonight's actual sunset and sunrise beside it. Driven through the OS rather than a second gamma layer, so it composes with sub-zero dimming.
+- **Warmth down to hard red**: one slider from 6500K to 1000K in equal perceptual steps, then all the way to pure red (green and blue fully off). Presets (Neutral, Golden, Dusk, Ember, Red) sit in the panel and on **⌃⌥1–5** from any app. Schedule it always on, sunset to sunrise, or custom times, with a 30-minute fade at each end. Written into the same gamma table as sub-zero dimming, so the two compose in one write, and a calibrated display keeps its calibration.
+- **Display health**: **Flicker-free** holds the built-in backlight at full power and dims in software, so a PWM panel never strobes at low brightness. **Reduce dithering** turns off the display pipe's temporal dithering.
 - **Sub-zero dimming**: keep going past the hardware backlight floor via the display's gamma table where macOS permits gamma control.
-- **Profiles**: named per-display snapshots ("Day", "Movie"), applied from the tray or, when enabled, a `luma://` URL.
+- **Profiles**: named snapshots of every display's brightness plus warmth ("Day", "Movie"), applied from the tray or, when enabled, a `luma://` URL.
 - **Opt-in `luma://` automation**: enable **Allow luma:// automation** to use `set`, `up`, `down`, `warm`, `profile/<name>`, and `pause` from Shortcuts, Raycast, or a shell script. It is off by default.
 - **Notch-style HUD** (black pill, top of screen, or vertical from the left/right edge), scroll the menu bar icon to adjust, hotplug detection with brightness restore, in-app update checks, launch at login, no telemetry, no accounts, no caps.
 
@@ -69,7 +70,7 @@ keys stop working.
 ### Permissions
 
 - **Accessibility**: required for keyboard brightness keys and the scroll-over-menu-bar shortcut. The active event tap receives key-down and media-key events, handles brightness keys, and immediately passes other keys through; a separate listen-only tap handles scrolling. Luma does not store or transmit key events. Sliders work without this permission. Current source explains the grant first and waits for you to click **Grant Access…** in the popover; the already-published beta may prompt immediately.
-- **Location** (optional): asked for only if you pick the sunset-to-sunrise warmth schedule, and only to print tonight's times next to it. Night Shift's daemon knows them but exposes no way to read them, so Luma computes them. Decline and everything still works; the label just says "sunset and sunrise" instead of the times. Luma does not transmit or persist the coordinate; macOS Location Services supplies it.
+- **Location** (optional): asked for only if you pick the sunset-to-sunrise warmth schedule, to work out tonight's sunset and sunrise on-device. Decline and the schedule falls back to 21:00–07:00. Luma does not transmit or persist the coordinate; macOS Location Services supplies it.
 
 The `luma://` URL scheme is disabled by default. Enabling it exposes an
 unauthenticated local automation interface, so enable it only when needed and
@@ -95,7 +96,7 @@ and read the comment first.
 
 | Directory | Contents |
 |---|---|
-| `Engine/` | `AppleBrightness` (DisplayServices, runtime-loaded) · `NightShift` (CBBlueLightClient warmth and schedule) · `DDCService` (IOAVService I2C transport + display matching) · `DDCWorker` (single I2C thread, last-value-wins coalescing, self-healing) · `GammaDimmer` (sub-zero tail and DDC-less fallback) · `DisplayManager` (topology, classification, geometry) · `BrightnessController` (routing, rescan, restore-on-reconnect) |
+| `Engine/` | `AppleBrightness` (DisplayServices, runtime-loaded) · `Warmth` (Kelvin-to-red colour math, presets, schedule fade) · `Dither` (framebuffer dithering switch) · `DDCService` (IOAVService I2C transport + display matching) · `DDCWorker` (single I2C thread, last-value-wins coalescing, self-healing) · `GammaDimmer` (one table per display: sub-zero tail, DDC-less fallback, warmth tint) · `DisplayManager` (topology, classification, geometry) · `BrightnessController` (routing, rescan, restore-on-reconnect) |
 | `Input/` | `KeyTap` (CGEventTap: both key event routes, scroll-over-tray, flip modifier, watchdog) · `Accessibility` |
 | `State/` | `Settings` (Codable JSON in the config dir) · `Profiles` (named per-display snapshots) · `Store` (thread-safe canonical state) |
 | `UI/` | `StatusItemController` · `TrayIcon` (the drawn sunrise gauge) · `TrayMenu` · `PopoverPanel` (non-activating panel) · `PopoverView` (SwiftUI) · `HUDController` |

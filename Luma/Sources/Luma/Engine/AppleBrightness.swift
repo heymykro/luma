@@ -38,11 +38,18 @@ enum AppleBrightness {
         api?.canChange(id) ?? false
     }
 
+    /// Non-Apple HDR displays may expose SDR gain here, not the backlight.
+    static func supportedReading(_ id: CGDirectDisplayID) -> Float? {
+        guard DisplayManager.isBuiltin(id)
+            || DisplayManager.vendor(id) == DisplayManager.appleVendorID else { return nil }
+        return get(id)
+    }
+
     /// Current brightness 0...1, or nil if the call fails.
     static func get(_ id: CGDirectDisplayID) -> Float? {
         guard let api else { return nil }
         var value: Float = -1
-        guard api.get(id, &value) == 0, value >= 0 else { return nil }
+        guard api.get(id, &value) == 0, value.isFinite, (0...1).contains(value) else { return nil }
         return value
     }
 

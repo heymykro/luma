@@ -7,7 +7,6 @@ final class HUDController {
     fileprivate final class Model: ObservableObject {
         @Published var value: Float = 0.5
         @Published var position: HUDPosition = .top
-        @Published var bump = 0 // incremented to trigger an edge overshoot
     }
     private var lastValue: Float = -1
 
@@ -68,10 +67,8 @@ final class HUDController {
     /// Show/refresh the pill on the display under the pointer. Main thread.
     func show(value: Float) {
         let position = store.settings.get().hudPosition
-        // Pushing past 0 or 100 (value clamped, unchanged) bumps the pill and
-        // ticks the trackpad — the "you're at the end" cue.
+        // Pushing past either endpoint gives a trackpad cue.
         if value == lastValue, value <= 0.001 || value >= 0.999 {
-            model.bump += 1
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         }
         lastValue = value
@@ -89,7 +86,7 @@ final class HUDController {
                 let safe = screen.visibleFrame
                 // visibleFrame handles the menu bar; the explicit inset also
                 // protects fullscreen windows where the menu bar may hide but
-                // the physical notch still occupies the top of the panel.
+                // the camera housing (notch or island) still occupies the top of the panel.
                 let safeTop = min(safe.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
                 let x = position == .top
                     ? safe.midX - size.width / 2
@@ -140,7 +137,9 @@ final class HUDController {
     private func setDragging(_ active: Bool) {
         dragging = active
         if active { keepVisible() }
-        else if !pointerInside { scheduleHide(after: 0.65) }
+        // As long as after a key press: a finger has no hover to hold the
+        // HUD open with, so it needs the same time to be reached again.
+        else if !pointerInside { scheduleHide(after: 2.0) }
     }
 
     private func setBrightnessFromHUD(_ target: Float) {
@@ -171,7 +170,7 @@ final class HUDController {
             guard let self, self.store.hudGen.get() == generation,
                   !self.pointerInside, !self.dragging else { return }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.25
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
                 self.window.animator().alphaValue = 0
             } completionHandler: { [weak self] in
                 guard let self, self.store.hudGen.get() == generation,
@@ -184,6 +183,7 @@ final class HUDController {
 
 /// Interactive brightness HUD: sun, live gauge, and current value.
 private struct HUDView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject fileprivate var model: HUDController.Model
     let onHover: (Bool) -> Void
     let onDragging: (Bool) -> Void
@@ -235,12 +235,7 @@ private struct HUDView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .hudSurface()
-        .animation(.easeOut(duration: 0.15), value: model.value)
-        // Edge overshoot: a springy squash-and-settle keyed on the bump count.
-        .scaleEffect(model.bump % 2 == 0
-            ? CGSize(width: 1, height: 1)
-            : (horizontal ? CGSize(width: 0.96, height: 1) : CGSize(width: 1, height: 0.96)))
-        .animation(.spring(response: 0.28, dampingFraction: 0.35), value: model.bump)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.value)
         .contentShape(RoundedRectangle(
             cornerRadius: HUDController.cornerRadius,
             style: .continuous
@@ -308,15 +303,14 @@ private struct HUDView: View {
             .foregroundStyle(foreground)
     }
 
-    /// Solid white progress over the system's subdued white track.
+    /// Semantic colors adapt to the glass appearance and accessibility contrast.
     private func gauge(vertical: Bool) -> some View {
         GeometryReader { geo in
             let full = vertical ? geo.size.height : geo.size.width
             let fill = max(4, full * CGFloat(model.value))
             ZStack(alignment: vertical ? .bottom : .leading) {
-                Capsule().fill(Color.white.opacity(0.26))
-                Capsule().fill(Color.white)
-                    .shadow(color: .black.opacity(0.18), radius: 0.5)
+                Capsule().fill(Color.primary.opacity(0.18))
+                Capsule().fill(Color.primary)
                     .frame(width: vertical ? nil : fill, height: vertical ? fill : nil)
             }
         }
@@ -329,7 +323,7 @@ private extension View {
     func hudSurface() -> some View {
         if #available(macOS 26.0, *) {
             glassEffect(.regular.interactive(), in: hudShape)
-                .overlay(hudShape.stroke(Color.primary.opacity(0.3), lineWidth: 0.75))
+
         } else {
             background(hudShape.fill(.ultraThinMaterial))
                 .overlay(hudShape

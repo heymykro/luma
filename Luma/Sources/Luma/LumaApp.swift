@@ -2,73 +2,49 @@ import AppKit
 import CoreGraphics
 import SwiftUI
 
-/// Menu-bar-only entry point. SwiftUI owns the system window so macOS can
-/// supply its native menu-bar presentation and Liquid Glass surface.
+/// Menu-bar-only entry point. AppKit owns the status item and native popover;
+/// SwiftUI owns the controls inside it.
 @main
-struct LumaApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuPanel(delegate: delegate)
-        } label: {
-            Image(nsImage: delegate.trayImage)
-                .accessibilityLabel("Luma")
-                .accessibilityValue(delegate.trayAccessibilityValue)
-                .onHover { delegate.setTrayHover($0) }
+enum LumaApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
         }
-        .menuBarExtraStyle(.window)
-    }
-}
-
-private struct MenuPanel: View {
-    @ObservedObject var delegate: AppDelegate
-
-    @ViewBuilder
-    var body: some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(
-                    .regular.interactive(),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                )
-                .padding(8)
-                .containerBackground(.clear, for: .window)
-        } else if #available(macOS 15.0, *) {
-            content.containerBackground(.regularMaterial, for: .window)
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
-        Group {
-            if let model = delegate.panelModel {
-                PopoverView(model: model)
-            } else {
-                ProgressView()
-                    .frame(width: 304, height: 100)
-            }
-        }
-        .onAppear { delegate.panelDidOpen() }
-        .onDisappear { delegate.panelDidClose() }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var panelModel: AppModel?
-    @Published private(set) var trayImage = TrayIcon.image(brightness: 0.5, paused: false)
-    @Published private(set) var trayAccessibilityValue = "50 percent average brightness"
+    @Published private(set) var trayImage = TrayIcon.image(brightness: 0.5, paused: false) {
+        didSet {
+            statusItem?.button?.image = trayImage
+            model?.logo.image = trayImage
+        }
+    }
+    @Published private(set) var trayAccessibilityValue = "50 percent average brightness" {
+        didSet { statusItem?.button?.setAccessibilityValue(trayAccessibilityValue) }
+    }
 
     private var store: Store!
     private var controller: BrightnessController!
     private var model: AppModel!
+    private var statusItem: NSStatusItem!
+    private var statusPanel: StatusPanelController!
+    private var settingsWindow: SettingsWindowController?
+    private var rightClickMonitor: Any?
     private var keyTap: KeyTap!
     private var hud: HUDController!
     private var hotplug: HotplugWatcher!
     private var configWatcher: ConfigWatcher?
     private var duplicateInstance = false
     private var panelTimer: Timer?
+    /// A luma:// command that arrived before the first display scan.
+    private var pendingCommand: LumaCommand?
+    private var warmthTimer: Timer?
+    private var hotkeys: Hotkeys!
     private var lastPanelSignature: [CGDirectDisplayID: Float] = [:]
 
     private var iconTimer: Timer?
@@ -89,7 +65,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             duplicateInstance = true
             NSLog("[luma] already running — exiting")
             NSApp.terminate(nil)
+            return
         }
+        // luma:// URL scheme (Shortcuts "Open URL", Raycast, scripts). Installed
+        // this early because a URL that launches Luma is delivered before
+        // applicationDidFinishLaunching; it is held until the displays exist.
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(handleURLEvent(_:withReply:)),
+            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
+        )
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -99,20 +83,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         hud = HUDController(store: store, controller: controller)
         model = AppModel(store: store, controller: controller)
         panelModel = model
+        installStatusItem()
+        installApplicationMenu()
+        statusPanel = StatusPanelController(delegate: self)
 
         // UI mirror: engine threads mutate the store, UI re-reads on main and
         // the menu bar icon redraws from the new average brightness.
         store.onChange = { [weak self] in
-            self?.model.refresh()
-            self?.refreshIcon()
+            guard let self else { return }
+            self.model.refresh()
+            self.refreshIcon()
+            if let command = self.pendingCommand, !self.store.displays.get().isEmpty {
+                self.pendingCommand = nil
+                if self.store.settings.get().automationEnabled { self.run(command) }
+            }
         }
         model.onAdjust = { [weak self] in self?.refreshIcon() }
         model.axTrusted = Accessibility.trusted
         model.launchAtLogin = LaunchAtLogin.isEnabled
         refreshIcon()
 
+        #if DEBUG
+        if CommandLine.arguments.contains("--show-settings") {
+            DispatchQueue.main.async { [weak self] in self?.showSettings() }
+        } else if CommandLine.arguments.contains("--show-controls") {
+            DispatchQueue.main.async { [weak self] in self?.openControls() }
+        }
+        #endif
+
         // Initial display scan (serialized off the main thread).
         controller.scheduleRescan()
+
+        // Warmth: paint now, then follow the schedule's fade minute by minute.
+        // `.common` so the tick still lands while a slider is being dragged.
+        let launch = store.settings.get()
+        if launch.warmthSchedule == .sun {
+            LocationOnce.shared.request { [weak self] in self?.model.applyWarmth() }
+        }
+        if launch.reduceDither { Dither.set(enabled: false) }
+        model.applyWarmth(force: true)
+        let warmthTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            self?.model.applyWarmth()
+            self?.controller.repinFlickerFree()
+            // Bounds any gamma reset nothing announced (another app restoring
+            // ColorSync). Writes only where Luma has a dim or tint in place.
+            self?.repaintGammaOnce()
+        }
+        warmthTimer.tolerance = 10
+        RunLoop.main.add(warmthTimer, forMode: .common)
+        self.warmthTimer = warmthTimer
+
+        hotkeys = Hotkeys { [weak self] index in
+            guard let self, Warmth.presets.indices.contains(index) else { return }
+            self.model.applyPreset(Warmth.presets[index])
+        }
+        hotkeys.setEnabled(launch.presetHotkeys)
+        model.hotkeys = hotkeys
 
         // Hotplug: re-scan after topology settles (DDC handles go stale).
         hotplug = HotplugWatcher { [weak self] removed in
@@ -127,25 +153,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         ) { [weak self] _ in
             Log.note("system woke")
             self?.controller.healAfterWake()
+            self?.repaintGamma()
         }
+        // macOS resets gamma tables on display wake and on mode changes too,
+        // and neither is a topology change that triggers a rescan. The second
+        // pass is for a reset that lands after the notification.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.repaintGamma() }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.repaintGamma() }
 
         // Brightness key interception (waits for the Accessibility grant).
         keyTap = KeyTap(store: store, controller: controller, hud: hud)
         keyTap.onAXChanged = { [weak self] trusted in self?.model.axTrusted = trusted }
+        keyTap.onTripped = { [weak self] in
+            Log.note("key tap breaker tripped — keyboard control paused")
+            self?.model.refresh()
+            self?.refreshIcon()
+        }
         keyTap.start()
 
         // Ad-hoc signed and outside the App Store, so nothing tells a user
         // their build is stale. One quiet check a day; silent unless there's news.
         Updater.startPeriodicChecks()
 
-        // luma:// URL scheme (Shortcuts "Open URL", Raycast, scripts).
-        NSAppleEventManager.shared().setEventHandler(
-            self, andSelector: #selector(handleURLEvent(_:withReply:)),
-            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
-        )
-
-        // First light: the sun rises in the menu bar. MenuBarExtra deliberately
-        // has no public programmatic-open API, so macOS owns presentation.
+        // First light: the sun rises in the menu bar.
         if !store.settings.get().hasOnboarded {
             sunrise()
         }
@@ -154,7 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         configWatcher = ConfigWatcher(directory: ConfigFiles.directory) { [weak self] in
             guard let self else { return }
             let current = self.store.settings.get()
-            if let disk = ConfigFiles.load(Settings.self, from: ConfigFiles.settings), disk != current {
+            // Only a foreign edit: Luma's own save also fires this watcher.
+            if let disk = self.store.settingsEditedOnDisk(), disk != current {
                 Log.note("settings.json changed on disk — reloading")
                 for display in self.store.displays.get() {
                     guard let uuid = display.uuid else { continue }
@@ -163,6 +198,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                     if wasExcluded != isExcluded {
                         self.controller.setExcluded(id: display.id, excluded: isExcluded)
                     }
+                }
+                if disk.flickerFree != current.flickerFree {
+                    self.controller.setFlickerFree(disk.flickerFree)
+                }
+                if disk.reduceDither != current.reduceDither {
+                    Dither.set(enabled: !disk.reduceDither)
+                }
+                if disk.presetHotkeys != current.presetHotkeys {
+                    self.hotkeys.setEnabled(disk.presetHotkeys)
                 }
                 if disk.subZero != current.subZero {
                     var other = disk
@@ -174,8 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             }
             _ = self.store.reloadLevelsFromDisk()
-            // Profiles are loaded on demand; republishing makes external edits
-            // appear in the open menu without maintaining a second cache.
+            self.model.applyWarmth()
+            self.model.reloadProfiles()
             self.model.refresh()
         }
     }
@@ -183,6 +227,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply: NSAppleEventDescriptor) {
         guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: string), let command = LumaCommand.parse(url) else { return }
+        guard store != nil, !store.displays.get().isEmpty else {
+            pendingCommand = command   // launched by this URL; replayed after the first scan
+            return
+        }
         guard store.settings.get().automationEnabled else {
             Log.note("ignored luma:// command while automation is disabled")
             return
@@ -205,37 +253,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 hud.show(value: value)
             }
         case .profile(let name):
-            controller.applyProfile(name)
+            model.applyProfile(name)
         case .pause(let on):
             store.paused.set(on ?? !store.paused.get())
             refreshIcon()
             store.notifyChanged()
         case .warm(let level, let on):
-            let status = NightShift.status()
-            if let level { NightShift.setStrength(level) }
-            NightShift.setWarmth(
-                on: on ?? !(status?.isWarm ?? false),
-                scheduled: status.map { $0.mode != .manual } ?? false
-            )
+            model.setWarmth(level: level, on: on)
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard statusPanel != nil else { return false }
+        if !statusPanel.isVisible { openControls() }
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let rightClickMonitor { NSEvent.removeMonitor(rightClickMonitor) }
+        store?.flushSettings()
         store?.flushLevels()
+        controller?.prepareToQuit()
     }
 
-    // MARK: - System menu-bar panel
+    /// Gamma repaint off the main thread (it takes the engine lock).
+    private func repaintGammaOnce() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.controller.reassert() }
+    }
+
+    private func repaintGamma() {
+        model.applyWarmth()
+        repaintGammaOnce()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.repaintGammaOnce() }
+    }
+
+    @objc func showSettings() {
+        statusPanel.close()
+        model.refresh()
+        model.launchAtLogin = LaunchAtLogin.isEnabled
+        if settingsWindow == nil { settingsWindow = SettingsWindowController(model: model) }
+        settingsWindow?.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - Menu-bar panel
 
     func panelDidOpen() {
-        guard panelTimer == nil, let model, let controller else { return }
-        controller.refreshAppleLevels()
-        controller.scheduleRescan()
-        model.refresh()
-        model.refreshWarmth()
-        model.launchAtLogin = LaunchAtLogin.isEnabled
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
-            model.panelMaxHeight = max(240, screen.visibleFrame.height - 12)
-        }
+        guard panelTimer == nil else { return }
 
         lastPanelSignature = [:]
         refreshOpenPanel()
@@ -249,11 +314,207 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func panelDidClose() {
         panelTimer?.invalidate()
         panelTimer = nil
+        // The welcome note is retired here, while the panel is off screen.
+        if let model, model.axTrusted, !model.settings.hasOnboarded {
+            model.updateSettings { $0.hasOnboarded = true }
+        }
     }
 
+    func closePanel() { statusPanel?.close() }
+
     func setTrayHover(_ hovering: Bool) {
+        if hovering {
+            // Measure the strip from the item's own window: right on a plain
+            // display, under a notch and under a camera island alike.
+            let measured = statusItem?.button?.window?.frame.height ?? 0
+            store?.menuBarStrip.set(max(measured, NSStatusBar.system.thickness, 28))
+        }
         store?.overTray.set(hovering)
+        keyTap?.setScrollTapEnabled(hovering)
     }
+
+    private func installApplicationMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Luma")
+        let settings = menuItem("Settings…", #selector(showSettings))
+        settings.keyEquivalent = ","
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        let quit = menuItem("Quit Luma", #selector(quitFromMenu))
+        quit.keyEquivalent = "q"
+        appMenu.addItem(quit)
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"),
+                                     ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
+                                     ("Select All", "selectAll:", "a")] {
+            editMenu.addItem(NSMenuItem(title: title, action: Selector(action), keyEquivalent: key))
+        }
+        editItem.submenu = editMenu
+        main.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windowMenu
+    }
+
+    private func installStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        guard let button = statusItem.button else { return }
+        button.image = trayImage
+        button.target = self
+        button.action = #selector(statusItemClicked)
+        button.sendAction(on: [.leftMouseUp])
+        button.setAccessibilityLabel("Luma")
+        button.setAccessibilityValue(trayAccessibilityValue)
+        button.setAccessibilityHelp("Open brightness controls; right-click for quick actions")
+        button.addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+        rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseUp) {
+            [weak self, weak button] event in
+            guard let self, let button, event.window === button.window,
+                  button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else {
+                return event
+            }
+            self.showQuickActions(relativeTo: button)
+            return nil
+        }
+    }
+
+    @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { setTrayHover(true) }
+    @objc(mouseExited:) func mouseExited(with event: NSEvent) { setTrayHover(false) }
+
+    @objc private func statusItemClicked() {
+        guard let button = statusItem.button else { return }
+        togglePanel(relativeTo: button)
+    }
+
+    private func showQuickActions(relativeTo button: NSStatusBarButton) {
+        statusPanel.close()
+        statusItem.menu = quickActionsMenu()
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func togglePanel(relativeTo button: NSStatusBarButton) {
+        if statusPanel.isVisible { statusPanel.close(); return }
+        controller.refreshAppleLevels()
+        controller.scheduleRescan()
+        model.refresh()
+        model.launchAtLogin = LaunchAtLogin.isEnabled
+        if let screen = button.window?.screen {
+            model.panelMaxHeight = max(240, screen.visibleFrame.height - 12)
+        }
+        statusPanel.toggle(relativeTo: button)
+    }
+
+    private func quickActionsMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let title = NSMenuItem(title: "Luma \(Diagnostics.appVersion)", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        menu.addItem(menuItem("Open Controls", #selector(openControls)))
+        menu.addItem(menuItem("Settings…", #selector(showSettings)))
+
+        let levels = NSMenu()
+        levels.autoenablesItems = false
+        for (title, value) in [("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("100%", 1.0)] {
+            let item = menuItem(title, #selector(setQuickBrightness(_:)))
+            item.representedObject = NSNumber(value: value)
+            levels.addItem(item)
+        }
+        let allDisplays = NSMenuItem(title: "All Displays", action: nil, keyEquivalent: "")
+        allDisplays.submenu = levels
+        menu.addItem(allDisplays)
+
+        // Warmth presets: the same five as ⌃⌥1–5.
+        let warmth = NSMenu()
+        warmth.autoenablesItems = false
+        for (index, preset) in Warmth.presets.enumerated() {
+            let item = menuItem(preset.name, #selector(applyQuickWarmth(_:)))
+            item.tag = index
+            item.state = model.selectedPreset == preset.name ? .on : .off
+            warmth.addItem(item)
+        }
+        let warmthItem = NSMenuItem(title: "Warmth", action: nil, keyEquivalent: "")
+        warmthItem.submenu = warmth
+        menu.addItem(warmthItem)
+
+        // Saved presets (brightness and warmth together) live here rather than
+        // in the panel, which stays two sliders.
+        let presets = NSMenu()
+        presets.autoenablesItems = false
+        for name in model.profileNames {
+            let item = menuItem(name, #selector(applyQuickPreset(_:)))
+            item.representedObject = name
+            presets.addItem(item)
+        }
+        if !model.profileNames.isEmpty { presets.addItem(.separator()) }
+        presets.addItem(menuItem("Save Current Levels…", #selector(saveQuickPreset)))
+        presets.addItem(menuItem("Manage Presets…", #selector(manageQuickPresets)))
+        let presetsItem = NSMenuItem(title: "Presets", action: nil, keyEquivalent: "")
+        presetsItem.submenu = presets
+        menu.addItem(presetsItem)
+        menu.addItem(.separator())
+
+        let pause = menuItem("Pause Keyboard & Scroll Control", #selector(toggleQuickPause))
+        pause.state = store.paused.get() ? .on : .off
+        menu.addItem(pause)
+        menu.addItem(menuItem("Refresh Displays", #selector(refreshQuickDisplays)))
+        menu.addItem(menuItem("Copy Diagnostics", #selector(copyQuickDiagnostics)))
+        menu.addItem(menuItem("Check for Updates…", #selector(checkQuickUpdates)))
+        menu.addItem(.separator())
+        let quit = menuItem("Quit Luma", #selector(quitFromMenu))
+        quit.keyEquivalent = "q"
+        menu.addItem(quit)
+        return menu
+    }
+
+    private func menuItem(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func openControls() {
+        guard let button = statusItem.button else { return }
+        togglePanel(relativeTo: button)
+    }
+
+    @objc private func setQuickBrightness(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? NSNumber else { return }
+        controller.applyAll(value: value.floatValue)
+    }
+
+    @objc private func applyQuickPreset(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String { model.applyProfile(name) }
+    }
+    @objc private func applyQuickWarmth(_ sender: NSMenuItem) {
+        guard Warmth.presets.indices.contains(sender.tag) else { return }
+        model.applyPreset(Warmth.presets[sender.tag])
+    }
+    @objc private func saveQuickPreset() { model.saveProfileDialog() }
+    @objc private func manageQuickPresets() {
+        model.requestedSettingsPage = "displays"
+        showSettings()
+    }
+    @objc private func toggleQuickPause() { model.setPaused(!store.paused.get()) }
+    @objc private func refreshQuickDisplays() { controller.scheduleRescan() }
+    @objc private func copyQuickDiagnostics() { Diagnostics.copyToClipboard(store: store) }
+    @objc private func checkQuickUpdates() { Updater.checkNow() }
+    @objc private func quitFromMenu() { NSApp.terminate(nil) }
 
     private func refreshOpenPanel() {
         controller.refreshAppleLevels()
@@ -273,6 +534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func sunrise() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         sunrising = true
         animatedMode = .sun
         animatedRays = TrayIcon.maxRays
@@ -300,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 )
                 if progress >= 1 {
                     timer.invalidate()
+                    self.iconTimer = nil
                     self.animatedRays = target
                     self.sunrising = false
                     self.refreshIcon()
@@ -311,10 +574,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private func refreshIcon() {
         let average = currentAverage()
         let paused = store.paused.get()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            iconTimer?.invalidate()
+            iconTimer = nil
+            sunrising = false
+            let state = TrayIcon.state(brightness: average, paused: paused)
+            animatedRays = state.rays
+            animatedMode = state.mode
+            trayImage = TrayIcon.image(brightness: average, paused: paused)
+        }
         trayAccessibilityValue = paused
             ? "Paused"
             : "\(Int((average * 100).rounded())) percent average brightness"
-        guard !sunrising else { return }
+        guard !sunrising, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
 
         let (target, mode) = TrayIcon.state(brightness: average, paused: paused)
         targetRays = target
@@ -347,52 +619,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         iconTimer = timer
-    }
-}
-
-/// CGDisplayRegisterReconfigurationCallback with a debounce: rescan only
-/// after 1.5s pass with no further topology events. Removed/disabled ids are
-/// collected across the window so a fast unplug+replug (one coalesced rescan,
-/// same display id) still counts as a reconnect for brightness restore.
-final class HotplugWatcher {
-    private let onSettled: (Set<CGDirectDisplayID>) -> Void
-    private let pending = Locked<Set<CGDirectDisplayID>>([])
-    private let debounce = Locked<DispatchWorkItem?>(nil)
-
-    init(onSettled: @escaping (Set<CGDirectDisplayID>) -> Void) {
-        self.onSettled = onSettled
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        CGDisplayRegisterReconfigurationCallback({ id, flags, userInfo in
-            guard let userInfo else { return }
-            let watcher = Unmanaged<HotplugWatcher>.fromOpaque(userInfo).takeUnretainedValue()
-            watcher.event(id: id, flags: flags)
-        }, refcon)
-    }
-
-    private func event(id: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags) {
-        if flags.contains(.beginConfigurationFlag) { return }
-        // Everything that changes list membership: hotplug, enable/disable,
-        // and mirror toggles (mirrored displays are filtered out of the list).
-        let topology: CGDisplayChangeSummaryFlags = [
-            .addFlag, .removeFlag, .enabledFlag, .disabledFlag, .mirrorFlag, .unMirrorFlag,
-        ]
-        guard !flags.intersection(topology).isEmpty else { return }
-        if !flags.intersection([.removeFlag, .disabledFlag]).isEmpty {
-            pending.withLock { _ = $0.insert(id) }
-        }
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let removed = self.pending.withLock { removed -> Set<CGDirectDisplayID> in
-                defer { removed.removeAll() }
-                return removed
-            }
-            self.onSettled(removed)
-        }
-        debounce.withLock { pending in
-            pending?.cancel()
-            pending = work
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 }

@@ -1,7 +1,6 @@
 # Assembles Luma.app from the SPM build.
 #   make app       local build -> build/Luma.app (stripped, locally signed)
 #   make release   verified anonymous ad-hoc release artifacts
-#   make check     self-check the Night Shift binding against the live OS
 #   make clean
 APP     := build/Luma.app
 BINARY  := .build/release/Luma
@@ -15,7 +14,7 @@ RELEASE_PREVIOUS := build/release-previous
 SIGN_IDENTITY   ?= -
 SWIFT_FLAGS     ?= -Xswiftc -Osize
 
-.PHONY: app release check clean
+.PHONY: app release clean
 
 app:
 	swift build -c release $(SWIFT_FLAGS)
@@ -82,14 +81,6 @@ release:
 		trap - EXIT HUP INT TERM; \
 		rm -rf "$(RELEASE_PREVIOUS)"
 	@echo "release: verified artifacts promoted to $(RELEASE_OUT) — v$(VERSION)"
-
-# The script needs to be called main.swift for swiftc to allow top-level code,
-# which is why it gets copied rather than compiled where it sits.
-check:
-	@T=$$(mktemp -d); cp scripts/check-nightshift.swift $$T/main.swift; \
-	swiftc Sources/Luma/Engine/NightShift.swift Sources/Luma/Support/Commands.swift \
-	       Sources/Luma/Support/SolarTimes.swift $$T/main.swift -o $$T/check && $$T/check; \
-	R=$$?; rm -rf $$T; exit $$R
 
 clean:
 	rm -rf .build build

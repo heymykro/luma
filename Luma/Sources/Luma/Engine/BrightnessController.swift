@@ -90,6 +90,7 @@ final class BrightnessController {
     }
 
     private func applySerialized(id: CGDirectDisplayID, value rawValue: Float) -> Float {
+        refreshAppleBackend(id: id)
         let value = min(max(rawValue, 0), 1)
         let subZero = store.settings.get().subZero
         let plan = store.displays.withLock { list -> (Backend, UInt64, Float)? in
@@ -295,10 +296,11 @@ final class BrightnessController {
                 list[i].writePending = false
                 list[i].brightness = list[i].confirmedBrightness
             }
-            let ownsGamma = display.backend == .gamma
-                || (settings.subZero
-                    && min(display.brightness, display.confirmedBrightness) < Self.subZeroTail)
-            if ownsGamma { GammaDimmer.clear(id) }
+            // Excluded means untouched: no dim and no warmth tint either.
+            if display.builtin, display.backend == .gamma, settings.flickerFree {
+                handBackPinnedBacklight(only: id)
+            }
+            GammaDimmer.release(id)
         }
         store.updateSettings(settings)
         if !excluded { scheduleRescan() }
@@ -339,6 +341,8 @@ final class BrightnessController {
             let subZero = store.settings.get().subZero
             var metadataChanged = false
             for d in store.displays.get() where !d.excluded && d.backend != .none {
+                refreshAppleBackend(id: d.id)
+                guard let d = store.displays.get().first(where: { $0.id == d.id }) else { continue }
                 guard let uuid = d.uuid, var entry = snapshot[uuid] else { continue }
                 let original = entry
                 let level = entry.resolve(for: d.backend, subZero: subZero)
@@ -372,10 +376,12 @@ final class BrightnessController {
     /// Whether a key press would actually change any display right now, under
     /// the given routing. Lets the tap pass the key through (native handling)
     /// instead of consuming it into a no-op.
-    func hasAdjustableTarget(invertRouting: Bool) -> Bool {
+    /// Runs inside the event-tap callback: lock-free reads of cached state and
+    /// the event's own location only, no WindowServer or hardware calls.
+    func hasAdjustableTarget(invertRouting: Bool, at location: CGPoint) -> Bool {
         var mode = store.settings.get().keyMode
         if invertRouting { mode = mode == .all ? .underMouse : .all }
-        let underMouse = mode == .all ? nil : DisplayManager.displayUnderMouse()
+        let underMouse = mode == .all ? nil : DisplayManager.display(at: location)
         return store.displays.get().contains {
             $0.backend != .none && !$0.excluded && (mode == .all || $0.id == underMouse)
         }
@@ -405,6 +411,8 @@ final class BrightnessController {
 
         var hudValue: Float?
         for display in targets {
+            refreshAppleBackend(id: display.id)
+            guard let display = store.displays.get().first(where: { $0.id == display.id }) else { continue }
             // Apple brightness can drift behind us. Convert its raw backlight
             // reading into logical slider space before applying the step.
             let current: Float
@@ -417,8 +425,7 @@ final class BrightnessController {
                 current = display.brightness
             }
             let value = min(max(current + delta, 0), 1)
-            apply(id: display.id, value: value)
-            hudValue = value
+            hudValue = apply(id: display.id, value: value)
         }
         if hudValue != nil { store.notifyChanged() }
         return hudValue
@@ -433,7 +440,8 @@ final class BrightnessController {
     /// `removedIDs`: displays that got a REMOVE/DISABLED reconfiguration event
     /// in the batch that triggered this rescan — treated as reconnects for
     /// brightness restore even when the id survived the debounce window.
-    func rescanDisplays(removedIDs: Set<CGDirectDisplayID> = [], retryOnTimeout: Bool = true) {
+    func rescanDisplays(removedIDs: Set<CGDirectDisplayID> = [], retryOnTimeout: Bool = true,
+                        appleRetries: Int = 5, ddcRetries: Int = 5) {
         // Boxed so a late main-thread write (if the 3s wait times out under a
         // launch-time main-thread stall) lands harmlessly instead of racing
         // the read below.
@@ -469,37 +477,88 @@ final class BrightnessController {
         guard let ddcLevels = ddc.refreshSync(ids: nonAppleIDs) else {
             if retryOnTimeout {
                 rescanQueue.asyncAfter(deadline: .now() + 2) { [weak self] in
-                    self?.rescanDisplays(removedIDs: removedIDs, retryOnTimeout: false)
+                    self?.rescanDisplays(removedIDs: removedIDs, retryOnTimeout: false,
+                                         appleRetries: appleRetries, ddcRetries: ddcRetries)
                 }
             }
             return
         }
 
+        // Displays that left take their cached gamma state with them.
+        GammaDimmer.forget(Set(previous.keys).subtracting(candidateIDs))
+
         var list: [DisplayInfo] = []
         var restore: [(id: CGDirectDisplayID, level: Float, generation: UInt64?)] = []
+        var retryDDCRead = false
+        /// New displays kept on DDC through a dead bus; restored once a read lands.
+        var retryIDs: Set<CGDirectDisplayID> = []
+        /// Built-in displays to pin for flicker-free, once the install accepts them.
+        var pinIntent: Set<CGDirectDisplayID> = []
+        /// A level may only seed the software backend if it already is a
+        /// gamma-domain level. Carrying a hardware level across would dim in
+        /// software on top of a backlight that is still at that level.
+        func softwareStart(_ id: CGDirectDisplayID, saved: Float?) -> Float {
+            if let prior = previous[id] { return prior.backend == .gamma ? prior.brightness : 1.0 }
+            return saved ?? 1.0
+        }
         for id in candidateIDs {
             let uuid = DisplayManager.stableUUID(id)
             let excluded = uuid.map { excludedUUIDs.contains($0) } ?? false
             let builtin = DisplayManager.isBuiltin(id)
+            let storedSpace = uuid.flatMap { store.savedLevelSpace(uuid: $0) }
             // Strict vendor guard: on macOS 15+ DisplayServices "works" on
             // non-Apple HDR displays but drives the SDR-peak slider, not the
             // backlight.
             let apple = builtin
                 || (DisplayManager.vendor(id) == DisplayManager.appleVendorID
-                    && AppleBrightness.canChange(id))
+                    && (AppleBrightness.canChange(id) || AppleBrightness.get(id) != nil))
 
             var backend: Backend
             var brightness: Float
             var saved: Float?
-            if apple {
+            // Flicker-free needs a working gamma table (not a mirror slave,
+            // not a display that refuses one) before the backlight is pinned,
+            // and reads the live setting: this scan may have started before
+            // the user switched it off.
+            let flickerFree = apple && builtin && !excluded && settings.flickerFree
+                && store.settings.get().flickerFree && !mirrorSlave(id)
+                && softwareBackend(id, previous: previous[id]?.backend) == .gamma
+            if flickerFree {
+                // All dimming moves to the gamma table; the backlight is
+                // pinned at full power (no PWM duty cycle to strobe) only
+                // once the install below has accepted this classification.
+                pinIntent.insert(id)
+                backend = .gamma
+                if storedSpace == .gamma {
+                    saved = uuid.flatMap {
+                        store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
+                    }
+                }
+                if let prior = previous[id] {
+                    // The level carried over is a backlight fraction, so that
+                    // handing it back later writes the same backlight.
+                    brightness = (prior.backend == .apple && settings.subZero)
+                        ? Self.splitSubZero(prior.brightness).backlight
+                        : prior.brightness
+                } else {
+                    brightness = saved ?? AppleBrightness.get(id) ?? 1.0
+                }
+            } else if apple {
                 backend = .apple
                 saved = uuid.flatMap {
                     store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
                 }
+                let prior = previous[id]
+                // Was pinned by flicker-free and is leaving it inside this
+                // scan (setting off, mirror slave): give the level back to
+                // the backlight before reading it, or it reads the pinned 100%.
+                if builtin, let prior, prior.backend == .gamma, !prior.excluded {
+                    AppleBrightness.set(id, max(prior.brightness, Self.handBackFloor))
+                }
                 let hardware = AppleBrightness.get(id) ?? 0.5
                 brightness = Self.logicalLevel(
                     backlight: hardware,
-                    previous: previous[id]?.brightness ?? saved,
+                    previous: prior == nil ? saved : (prior?.backend == .apple ? prior?.brightness : nil),
                     subZero: settings.subZero
                 )
             } else if let level = ddcLevels[id], let value = level {
@@ -525,29 +584,53 @@ final class BrightnessController {
                 // nothing moves; software dimming actually changes the picture.
                 // ponytail: costs a true write-only DDC panel its hardware
                 // backlight; revisit if one shows up (verify with a read-back).
-                backend = excluded ? (previous[id]?.backend ?? .none)
-                    : softwareBackend(id, previous: previous[id]?.backend)
-                saved = uuid.flatMap {
-                    store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
+                // A display seen for the first time this session with a
+                // hardware-space saved level also answered reads before.
+                let knownDDC = previous[id]?.backend == .ddc
+                    || (previous[id] == nil && (storedSpace == .hardware || storedSpace == .subZero))
+                if knownDDC, !excluded, ddcRetries > 0 {
+                    // A dead bus after wake or an unlucky burst, not a
+                    // DDC-less panel. Keep hardware control and look again.
+                    backend = .ddc
+                    retryDDCRead = true
+                    if previous[id] == nil {
+                        saved = uuid.flatMap {
+                            store.savedLevel(uuid: $0, backend: .ddc, subZero: settings.subZero)
+                        }
+                        retryIDs.insert(id)
+                    }
+                    brightness = previous[id]?.brightness ?? saved ?? 1.0
+                } else {
+                    backend = excluded ? (previous[id]?.backend ?? .none)
+                        : softwareBackend(id, previous: previous[id]?.backend)
+                    if storedSpace == .gamma {
+                        saved = uuid.flatMap {
+                            store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
+                        }
+                    }
+                    brightness = softwareStart(id, saved: saved)
+                    Log.note("display \(id): DDC enumerated but reads fail — using software dimming")
                 }
-                brightness = previous[id]?.brightness ?? saved ?? 1.0
-                Log.note("display \(id): DDC enumerated but reads fail — using software dimming")
             } else {
                 // No hardware path — controllable in software via gamma, if
                 // this display accepts a transfer table at all.
                 backend = excluded ? (previous[id]?.backend ?? .none)
                     : softwareBackend(id, previous: previous[id]?.backend)
-                saved = uuid.flatMap {
-                    store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
+                // Only a gamma-domain saved level may seed software dimming;
+                // resolving any other would also re-tag it as gamma for good.
+                if storedSpace == .gamma {
+                    saved = uuid.flatMap {
+                        store.savedLevel(uuid: $0, backend: backend, subZero: settings.subZero)
+                    }
                 }
-                brightness = previous[id]?.brightness ?? saved ?? 1.0
+                brightness = softwareStart(id, saved: saved)
             }
 
             // Restore-on-reconnect: DDC monitors reset themselves on
             // power-cycle. Only for newly-appeared (or just-removed) DDC
             // displays. Intentionally also fires on the first scan at launch:
             // that covers monitors power-cycled while Luma wasn't running.
-            if backend == .ddc, !excluded,
+            if backend == .ddc, !excluded, (ddcLevels[id] ?? nil) != nil,
                previous[id] == nil || removedIDs.contains(id),
                previous[id]?.writePending != true,
                let saved,
@@ -572,9 +655,11 @@ final class BrightnessController {
         // be reverted by installing a list built from stale exclusion state.
         var retryBackendChanges = false
         var mappingChanged = false
+        var changedBackends: Set<CGDirectDisplayID> = []
         withEffects {
             let liveSettings = store.settings.get()
-            guard liveSettings.subZero == settings.subZero else {
+            guard liveSettings.subZero == settings.subZero,
+                  liveSettings.flickerFree == settings.flickerFree else {
                 mappingChanged = true
                 // Capability probes may have cleared an existing gamma factor;
                 // put current state back before rerunning in the new mapping.
@@ -585,7 +670,6 @@ final class BrightnessController {
                 return
             }
             let liveExcluded = liveSettings.excluded
-            var changedBackends: Set<CGDirectDisplayID> = []
             var deferredGammaRestore: [(CGDirectDisplayID, Backend, Float)] = []
             store.displays.withLock { current in
                 for i in list.indices {
@@ -640,16 +724,32 @@ final class BrightnessController {
             }
             // A backend transition is the one time an old Luma-owned transfer
             // table can otherwise survive into a hardware or unsupported path.
-            for id in changedBackends { GammaDimmer.clear(id) }
+            for id in changedBackends {
+                let display = list.first { $0.id == id }
+                if let display, !display.excluded, display.backend != .none {
+                    GammaDimmer.clear(id)     // drop the old dim, keep the warmth tint
+                } else {
+                    GammaDimmer.release(id)   // excluded or unmanaged: no dim, no tint
+                }
+            }
             // Gamma tables reset on reconfigure/wake — re-assert any dim factors.
             reassertGamma()
+            // Flicker-free: raise the backlight only now, with the software
+            // dim already painted and the classification installed.
+            for d in list where pinIntent.contains(d.id) && d.backend == .gamma && !d.excluded {
+                AppleBrightness.set(d.id, 1)
+            }
+            // A reconnected display gets a fresh pipe with dithering back on.
+            if liveSettings.reduceDither { Dither.set(enabled: false) }
             for item in restore {
                 // A key, slider, profile, or URL command that arrived during
                 // the slow DDC read owns the newer generation. Reconnect
                 // healing must never overwrite that explicit user intent.
                 let generation = store.displays.get()
                     .first(where: { $0.id == item.id })?.writeGen
-                guard generation == (item.generation ?? 0) else { continue }
+                // A backend change in this same install bumped the generation.
+                let expected = (item.generation ?? 0) &+ (changedBackends.contains(item.id) ? 1 : 0)
+                guard generation == expected else { continue }
                 apply(id: item.id, value: item.level)
             }
         }
@@ -662,7 +762,66 @@ final class BrightnessController {
                 self?.scheduleRescan()
             }
         }
+        // Display topology can settle before DisplayServices is ready, and a
+        // DDC bus can stay dead for a while after wake. Look again without
+        // requiring the user to open the panel: one follow-up per scan,
+        // carrying both countdowns, so retries never fan out. Five DDC looks
+        // 4 s apart is about 20 s past the wake delay.
+        let appleNeedsRetry = appleRetries > 0 && list.contains(where: {
+            !$0.excluded && $0.backend != .apple
+                && DisplayManager.vendor($0.id) == DisplayManager.appleVendorID
+                && !($0.builtin && settings.flickerFree)
+        })
+        if retryDDCRead || appleNeedsRetry {
+            rescanQueue.asyncAfter(deadline: .now() + (appleNeedsRetry ? 2 : 4)) { [weak self] in
+                self?.rescanDisplays(removedIDs: removedIDs.union(retryIDs),
+                                     appleRetries: appleNeedsRetry ? appleRetries - 1 : appleRetries,
+                                     ddcRetries: retryDDCRead ? ddcRetries - 1 : ddcRetries)
+            }
+        }
         store.notifyChanged()
+    }
+
+    private func refreshAppleBackend(id: CGDirectDisplayID) {
+        let settings = store.settings.get()
+        let subZero = settings.subZero
+        guard let snapshot = store.displays.get().first(where: { $0.id == id }),
+              !(snapshot.builtin && settings.flickerFree),
+              !snapshot.excluded, !snapshot.writePending,
+              snapshot.backend == .gamma || snapshot.backend == .none else { return }
+        // Hardware and WindowServer calls happen here, outside the display
+        // lock: the event-tap callback reads that lock on every brightness
+        // key, and must never wait behind an IPC round-trip.
+        let hardware = AppleBrightness.supportedReading(id)
+        guard hardware != nil else { return }
+        let cleared = snapshot.backend != .gamma || GammaDimmer.clear(id)
+        store.displays.withLock { list in
+            guard let i = list.firstIndex(where: { $0.id == id }),
+                  list[i].writeGen == snapshot.writeGen else { return }
+            Self.recoverAppleBackend(&list[i], subZero: subZero,
+                                     read: { _ in hardware }, clearGamma: { _ in cleared })
+        }
+    }
+
+    /// Shared by absolute writes and relative steps. Hardware reads and gamma
+    /// cleanup are injectable so reconnect recovery can be checked without a panel.
+    static func recoverAppleBackend(
+        _ display: inout DisplayInfo, subZero: Bool,
+        read: (CGDirectDisplayID) -> Float? = AppleBrightness.supportedReading,
+        clearGamma: (CGDirectDisplayID) -> Bool = GammaDimmer.clear
+    ) {
+        guard !display.excluded, !display.writePending,
+              display.backend == .gamma || display.backend == .none,
+              let hardware = read(display.id), hardware.isFinite,
+              (0...1).contains(hardware) else { return }
+        // Do not install a hardware backend while its old software dim survives.
+        guard display.backend != .gamma || clearGamma(display.id) else { return }
+        display.backend = .apple
+        display.brightness = logicalLevel(backlight: hardware, subZero: subZero)
+        display.confirmedBrightness = display.brightness
+        display.writeGen &+= 1
+        display.writeFailed = false
+        Log.note("display \(display.id): recovered Apple backlight control")
     }
 
     /// True if `id` mirrors another display, i.e. something else renders it.
@@ -692,13 +851,89 @@ final class BrightnessController {
             case .gamma:
                 GammaDimmer.set(d.id, factor: GammaDimmer.floor + d.brightness * (1 - GammaDimmer.floor))
             case .apple, .ddc:
-                if subZero {
-                    let gamma = Self.splitSubZero(d.brightness).gamma
-                    if gamma < 1 { GammaDimmer.set(d.id, factor: gamma) }
-                    else { GammaDimmer.clear(d.id) }
-                }
+                let gamma = subZero ? Self.splitSubZero(d.brightness).gamma : 1
+                if gamma < 1 { GammaDimmer.set(d.id, factor: gamma) }
+                else { GammaDimmer.reassert(d.id) }
             case .none:
                 break
+            }
+        }
+    }
+
+    /// Repaint Luma's gamma tables only: no DDC, no backlight. macOS resets
+    /// them on wake, display wake, mode changes and when another app restores
+    /// ColorSync, none of which is a topology change that triggers a rescan.
+    func reassert() {
+        withEffects { reassertGamma() }
+    }
+
+    /// Last thing before exit. Gamma tables restore themselves when the
+    /// process ends, but a pinned backlight and a dithering switch do not.
+    func prepareToQuit() {
+        let settings = store.settings.get()
+        withEffects {
+            handBackPinnedBacklight()
+            if settings.reduceDither { Dither.set(enabled: true) }
+        }
+    }
+
+    /// Flicker-free keeps the built-in backlight at 100% and dims in gamma.
+    /// Whenever that software dim goes away, the level goes back to the
+    /// backlight so the panel does not jump to full brightness.
+    private func handBackPinnedBacklight(only id: CGDirectDisplayID? = nil) {
+        for d in store.displays.get() where d.builtin && d.backend == .gamma && !d.excluded {
+            if let id, d.id != id { continue }
+            AppleBrightness.set(d.id, max(d.brightness, Self.handBackFloor))
+        }
+    }
+
+    /// One native key step. The software dim bottoms out at a visible floor;
+    /// a backlight written to 0 is a panel switched off.
+    static let handBackFloor: Float = 1.0 / 16
+
+    // MARK: - Warmth and display health
+
+    /// Tint every managed display. Excluded and unsupported displays are left
+    /// alone; a display that refuses a table simply stays neutral.
+    func setWarmth(level: Float) {
+        withEffects {
+            let ids = store.displays.get()
+                .filter { !$0.excluded && $0.backend != .none }
+                .map(\.id)
+            GammaDimmer.setTint(Warmth.rgb(level), on: ids)
+        }
+    }
+
+    /// Flicker-free changes how the built-in display is classified; a rescan
+    /// moves it between the backlight and the gamma table.
+    func setFlickerFree(_ on: Bool) {
+        var settings = store.settings.get()
+        guard settings.flickerFree != on else { return }
+        settings.flickerFree = on
+        store.updateSettings(settings)
+        if !on {
+            withEffects {
+                let pinned = store.displays.get().filter {
+                    $0.builtin && $0.backend == .gamma && !$0.excluded
+                }
+                // Hand the level back to the backlight, then drop the software
+                // dim and reclassify in the same critical section, so the two
+                // never stack and the panel never jumps to the pinned 100%.
+                handBackPinnedBacklight()
+                for d in pinned { refreshAppleBackend(id: d.id) }
+            }
+        }
+        scheduleRescan()
+    }
+
+    /// Auto-brightness or another app can move the pinned backlight; put it
+    /// back so flicker-free stays flicker-free.
+    func repinFlickerFree() {
+        // Paused hands the brightness keys to macOS; don't fight them.
+        guard store.settings.get().flickerFree, !store.paused.get() else { return }
+        withEffects {
+            for d in store.displays.get() where d.builtin && d.backend == .gamma && !d.excluded {
+                if let level = AppleBrightness.get(d.id), level < 0.99 { AppleBrightness.set(d.id, 1) }
             }
         }
     }

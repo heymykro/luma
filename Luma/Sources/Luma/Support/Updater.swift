@@ -23,6 +23,15 @@ enum Updater {
 
     private static let lastCheckKey = "luma.updater.lastCheck"
     private static let skippedKey = "luma.updater.skippedVersion"
+    /// The newest release seen, kept so the panel can offer it quietly: after
+    /// "Skip This Version", and across relaunches between daily checks.
+    static let availableKey = "luma.updater.availableVersion"
+
+    /// The stored release as a version to show, if it is still newer than the
+    /// running build. Installing the update is what makes it stop being so.
+    static func pending(_ stored: String, current: String = Diagnostics.appVersion) -> String? {
+        Version.isNewer(stored, than: current) ? Version.display(stored) : nil
+    }
     private struct CheckState {
         var running = false
         var wantsFeedback = false
@@ -100,14 +109,12 @@ enum Updater {
                   data.count <= maxResponseBytes,
                   let release = parse(data)
             else {
-                DispatchQueue.main.async { present(nil, failed: true, silent: effectiveSilent) }
+                onMainRunLoop { present(nil, failed: true, silent: effectiveSilent) }
                 return
             }
             // A failed or malformed response must not suppress retries for a day.
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCheckKey)
-            DispatchQueue.main.async {
-                present(release, failed: false, silent: effectiveSilent)
-            }
+            onMainRunLoop { present(release, failed: false, silent: effectiveSilent) }
         }.resume()
     }
 
@@ -156,6 +163,17 @@ enum Updater {
         return url
     }
 
+    /// The alert is modal. Run from a GCD main-queue block it would stall the
+    /// main dispatch queue (display rescans, HUD, hotkeys, config reload) until
+    /// dismissed; a run-loop block is re-entrant, so the queue keeps draining.
+    private static func onMainRunLoop(_ body: @escaping () -> Void) {
+        RunLoop.main.perform(inModes: [.common], block: body)
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// Main thread only. True while the update alert is on screen.
+    private static var presenting = false
+
     private static func present(_ release: Release?, failed: Bool, silent: Bool) {
         let current = Diagnostics.appVersion
         guard let release, !failed else {
@@ -163,11 +181,19 @@ enum Updater {
             return
         }
         guard Version.isNewer(release.version, than: current) else {
+            UserDefaults.standard.removeObject(forKey: availableKey)
             if !silent { info("You're up to date.") }
             return
         }
+        UserDefaults.standard.set(release.version, forKey: availableKey)
         // On the launch check, respect a version the user already dismissed.
         if silent, UserDefaults.standard.string(forKey: skippedKey) == release.version { return }
+
+        // The hourly timer also runs in the modal run-loop mode; without this
+        // an unanswered alert gets another stacked on it every day.
+        guard !presenting else { return }
+        presenting = true
+        defer { presenting = false }
 
         let alert = NSAlert()
         alert.messageText = "Luma \(Version.display(release.version)) is available"

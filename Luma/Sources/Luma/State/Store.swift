@@ -28,6 +28,10 @@ final class Store: @unchecked Sendable {
     // never contends with a display rescan.
     let paused = Locked(false)
     let overTray = Locked(false)
+    /// Height of the menu-bar strip, taken from the status item's own window
+    /// whenever the pointer enters it. A notch or camera island makes the
+    /// strip taller than the classic 28 pt, by an amount no API states.
+    let menuBarStrip = Locked<CGFloat>(28)
     let legacyFKeys: Locked<Bool>
     let flipMask: Locked<UInt64>
 
@@ -51,6 +55,7 @@ final class Store: @unchecked Sendable {
     init() {
         let loaded = ConfigFiles.load(Settings.self, from: ConfigFiles.settings) ?? Settings()
         settings = Locked(loaded)
+        persistedSettings = Locked(loaded)
         legacyFKeys = Locked(loaded.legacyFKeys)
         flipMask = Locked(loaded.flipModifier.mask)
         var entries = ConfigFiles.loadSavedLevels() ?? [:]
@@ -82,7 +87,7 @@ final class Store: @unchecked Sendable {
         legacyFKeys.set(new.legacyFKeys)
         flipMask.set(new.flipModifier.mask)
         settings.set(new)
-        ConfigFiles.save(new, to: ConfigFiles.settings)
+        scheduleSettingsSave()
         displays.withLock { list in
             for i in list.indices {
                 list[i].excluded = list[i].uuid.map { new.excluded.contains($0) } ?? false
@@ -112,6 +117,12 @@ final class Store: @unchecked Sendable {
     /// Return a saved value in the coordinate space expected by the display's
     /// current backend. Per-entry metadata makes interrupted sub-zero toggles
     /// and hardware↔software backend changes self-healing on the next scan.
+    /// Which coordinate space a saved level is in, without resolving (and so
+    /// re-tagging) it for a backend.
+    func savedLevelSpace(uuid: String) -> SavedLevelSpace? {
+        savedLevels.withLock { $0.entries[uuid]?.space }
+    }
+
     func savedLevel(uuid: String, backend: Backend, subZero enabled: Bool) -> Float? {
         let resolved = savedLevels.withLock { state -> (Float?, Bool) in
             guard var entry = state.entries[uuid] else { return (nil, false) }
@@ -155,6 +166,68 @@ final class Store: @unchecked Sendable {
         }
         if result.needsSave { scheduleLevelsSave() }
         return result.changed
+    }
+
+    private struct SettingsSaveState { var dirty = false; var revision: UInt64 = 0 }
+    private let settingsSave = Locked(SettingsSaveState())
+    private let pendingSettingsSave = Locked<DispatchWorkItem?>(nil)
+    /// What settings.json is known to hold: the value Luma last loaded from it
+    /// or wrote to it. Hot-reload compares the file against this, so Luma's
+    /// own write (which fires the directory watcher twice, once before the
+    /// file is even replaced) is never mistaken for a hand-edit.
+    private let persistedSettings: Locked<Settings>
+
+    /// A slider drag changes settings dozens of times a second; one atomic
+    /// JSON write per sample on the main thread was the cost. Coalesce into
+    /// one write shortly after the last change, off the main thread.
+    private func scheduleSettingsSave(after delay: TimeInterval = 0.4) {
+        settingsSave.withLock { $0.dirty = true; $0.revision &+= 1 }
+        let work = DispatchWorkItem { [weak self] in self?.flushSettingsOnSaveQueue() }
+        pendingSettingsSave.withLock { pending in
+            pending?.cancel()
+            pending = work
+        }
+        saveQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Write settings now if a save is pending (quit path).
+    func flushSettings() {
+        saveQueue.sync { flushSettingsOnSaveQueue() }
+    }
+
+    private func flushSettingsOnSaveQueue() {
+        let state = settingsSave.get()      // revision first, then the snapshot
+        guard state.dirty else { return }
+        let snapshot = settings.get()
+        // An unparsable hand-edit is kept as .bad rather than overwritten.
+        _ = ConfigFiles.load(Settings.self, from: ConfigFiles.settings)
+        guard ConfigFiles.save(snapshot, to: ConfigFiles.settings) else {
+            // Stay dirty and look again: a full disk should not cost the change.
+            saveQueue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                self?.flushSettingsOnSaveQueue()
+            }
+            return
+        }
+        // The baseline is what the file decodes to, not the in-memory value,
+        // so a number that does not survive JSON exactly can never look like
+        // a foreign edit and set off a reload-save loop.
+        persistedSettings.set(ConfigFiles.load(Settings.self, from: ConfigFiles.settings,
+                                               quarantine: false) ?? snapshot)
+        settingsSave.withLock { if $0.revision == state.revision { $0.dirty = false } }
+    }
+
+    /// The settings file, if someone other than Luma changed it. Serialized
+    /// with Luma's own writes, so it can never see a file between the write
+    /// and the baseline update. A file caught mid-save simply does not parse
+    /// yet and is looked at again on the editor's next event.
+    func settingsEditedOnDisk() -> Settings? {
+        saveQueue.sync {
+            guard let disk = ConfigFiles.load(Settings.self, from: ConfigFiles.settings,
+                                              quarantine: false),
+                  disk != persistedSettings.get() else { return nil }
+            persistedSettings.set(disk)
+            return disk
+        }
     }
 
     private func scheduleLevelsSave() {

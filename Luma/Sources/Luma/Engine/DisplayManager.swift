@@ -108,17 +108,26 @@ enum DisplayManager {
         guard let location = CGEvent(source: nil)?.location else {
             return activeDisplayIDs().first
         }
+        return display(at: location)
+    }
+
+    /// The display containing a global point. The event-tap path passes the
+    /// event's own location so it never has to ask WindowServer for one
+    /// while WindowServer is waiting on the tap.
+    static func display(at location: CGPoint) -> CGDirectDisplayID? {
         let ids = activeDisplayIDs()
         return ids.first { bounds($0).contains(location) } ?? ids.first
     }
 
-    /// True if the point sits in the menu-bar strip (top ~28pt) of any
-    /// display. Used to self-heal a stuck over-tray flag: a scroll elsewhere
-    /// can't be a tray-icon scroll.
-    static func pointInMenuBar(_ point: CGPoint) -> Bool {
+    /// True if the point sits in the menu-bar strip (the top `strip` points)
+    /// of any display. Used to self-heal a stuck over-tray flag: a scroll
+    /// elsewhere can't be a tray-icon scroll. The strip height is measured
+    /// from the status item, never assumed: it differs between a plain
+    /// display, a notch and a camera island.
+    static func pointInMenuBar(_ point: CGPoint, strip: CGFloat) -> Bool {
         activeDisplayIDs().contains { id in
             let b = bounds(id)
-            return b.contains(point) && point.y - b.origin.y < 28
+            return b.contains(point) && point.y - b.origin.y < strip + 1
         }
     }
 }

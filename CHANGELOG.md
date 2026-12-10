@@ -7,6 +7,31 @@ and Luma uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Warmth to hard red.** Warmth now goes from 6500K to 1000K in equal perceptual steps and on to pure red, with green and blue fully off. Luma writes it into each display's gamma table alongside sub-zero dimming, so the two compose in one write and a calibrated display keeps its calibration.
+- **Warmth presets** in the panel: Neutral, Golden, Dusk, Ember and Red, also on **⌃⌥1–5** from any app (no Accessibility access needed; can be switched off in Settings).
+- **A faded warmth schedule**: always, sunset to sunrise, or custom times, fading in and out over 30 minutes. A manual change outside the window holds until the schedule next turns over.
+- **Flicker-free built-in display**: holds the backlight at full power and dims in software, so a PWM panel never strobes at low brightness.
+- **Reduce display dithering**: turns off the display pipe's temporal dithering on Apple Silicon.
+- Saved presets now carry warmth as well as brightness. `luma://warm?level=100` is hard red.
+
+- **A two-slider panel.** Warmth runs blue to red with its presets as notches under the track; one brightness slider drives every display, or the one you pick from its title. The panel never changes height. Saved presets moved to the right-click menu.
+
+### Fixed
+
+- Warmth and software dimming are repainted straight after wake, display wake and resolution changes; they could vanish until the panel was opened.
+- A software dim could stick on a display after its brightness was raised elsewhere, and warmth could leak onto displays Luma was told to leave alone.
+- One failed read after wake no longer demotes a working DDC monitor to software dimming.
+- Dragging the warmth slider no longer rewrites the settings file on every movement; opening the panel scans the displays once, and closing it not at all.
+- Closing the panel with Esc hands keyboard focus back to the app you were in.
+- The update alert can no longer stack or stall the app while it waits; a `luma://` link that launches Luma is no longer dropped.
+
+### Changed
+
+- Luma no longer drives macOS Night Shift. If you turned it on through an earlier Luma, switch it off in Control Center so it doesn't stack with Luma's warmth.
+- The warmth card keeps one fixed height in every state; custom schedule times moved to Settings.
+
 ## [0.2.0-beta.3] - 2026-08-08
 
 ### Changed

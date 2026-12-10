@@ -66,6 +66,9 @@ quietly forgotten.
 - `luma://` URL scheme
 - In-app update checks with release notes
 - Homebrew cask: `brew install --cask heymykro/tap/luma`
-- Warmth via Night Shift, with its schedule (off / sunset to sunrise / custom
+- Warmth to hard red through Luma's own gamma table, with presets, ⌃⌥1–5,
+  and a faded schedule (always / sunset to sunrise / custom)
+- Flicker-free built-in display and a reduce-dithering switch
+- Earlier: warmth via Night Shift, with its schedule (off / sunset to sunrise / custom
   times), driven through `CBBlueLightClient` rather than a second gamma layer
   so it composes with sub-zero dimming instead of fighting it

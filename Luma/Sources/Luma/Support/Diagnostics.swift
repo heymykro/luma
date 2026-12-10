@@ -6,6 +6,8 @@ enum Diagnostics {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
 
+    static var buildFlavor: String? { Bundle.main.infoDictionary?["LumaBuildFlavor"] as? String }
+
     /// Human-readable state dump for bug reports; copied to the clipboard
     /// from the tray menu. Stable display IDs, names, UUIDs, and profile names
     /// are redacted, but users should still review technical data before sharing.
@@ -19,7 +21,7 @@ enum Diagnostics {
         #endif
 
         var out = """
-        Luma \(appVersion) diagnostics
+        Luma \(appVersion)\(buildFlavor.map { " · " + $0 } ?? "") diagnostics
         macOS \(macos) (\(arch))
         Accessibility: \(Accessibility.trusted ? "granted" : "not granted")
         Paused: \(store.paused.get())
@@ -33,8 +35,38 @@ enum Diagnostics {
             out += " builtin=\(d.builtin) brightness=\(String(format: "%.2f", d.brightness))"
             out += " excluded=\(d.excluded)\(d.writeFailed ? " WRITE-FAILED" : "")\n"
         }
+        // What each screen reports about itself. Luma takes its geometry from
+        // these values and never from a model name, so a dump from hardware
+        // Luma has not been run on (a display with a camera island, an OLED
+        // panel) says exactly what would need attention. Read-only, and no
+        // names, serials or model identifiers.
+        out += "\nScreens:\n"
+        for (index, screen) in NSScreen.screens.enumerated() {
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+                .uint32Value ?? 0
+            let frame = screen.frame, insets = screen.safeAreaInsets
+            func size(_ rect: NSRect?) -> String {
+                rect.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
+            }
+            out += "- screen=\(index + 1) points=\(Int(frame.width))x\(Int(frame.height))"
+            out += " scale=\(screen.backingScaleFactor)"
+            out += " pixels=\(CGDisplayPixelsWide(id))x\(CGDisplayPixelsHigh(id))"
+            out += " safeTop=\(insets.top) safeLeft=\(insets.left) safeRight=\(insets.right)"
+            out += " auxLeft=\(size(screen.auxiliaryTopLeftArea)) auxRight=\(size(screen.auxiliaryTopRightArea))"
+            out += " menuBar=\(frame.maxY - screen.visibleFrame.maxY)"
+            out += " appleCanChange=\(AppleBrightness.canChange(id)) appleReads=\(AppleBrightness.get(id) != nil)"
+            out += " gammaCapacity=\(CGDisplayGammaTableCapacity(id))"
+            out += " edr=\(screen.maximumExtendedDynamicRangeColorComponentValue)"
+            out += "/\(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)\n"
+        }
+        out += "Status bar: thickness=\(NSStatusBar.system.thickness) strip=\(store.menuBarStrip.get())\n"
+
         out += "\nSettings: keys=\(settings.keyMode.rawValue) hud=\(settings.hudPosition.rawValue)"
-        out += " legacyFKeys=\(settings.legacyFKeys) flip=\(settings.flipModifier.rawValue)\n"
+        out += " legacyFKeys=\(settings.legacyFKeys) flip=\(settings.flipModifier.rawValue)"
+        out += " subZero=\(settings.subZero) flickerFree=\(settings.flickerFree)"
+        out += " reduceDither=\(settings.reduceDither)"
+        out += " warmth=\(settings.warmthOn ? Warmth.label(settings.warmth) : "off")"
+        out += " schedule=\(settings.warmthSchedule.rawValue)\n"
 
         let log = Log.recent()
         if !log.isEmpty {

@@ -30,7 +30,8 @@ enum FlipModifier: String, Codable, CaseIterable {
 }
 
 enum HUDPosition: String, Codable, CaseIterable {
-    /// Horizontal pill centred below the menu bar and physical-notch safe area.
+    /// Horizontal pill centred below the menu bar and the camera housing
+    /// (notch or island) safe area.
     case top
     /// Horizontal system-style pill below the menu bar at the upper right.
     case topRight = "top-right"
@@ -38,6 +39,16 @@ enum HUDPosition: String, Codable, CaseIterable {
     case left
     /// Vertical pill sliding out from the right edge.
     case right
+}
+
+/// When warmth applies once it's switched on.
+enum WarmthSchedule: String, Codable, CaseIterable {
+    /// Warm whenever the switch is on.
+    case always
+    /// Sunset to sunrise where you are (fixed 21:00–07:00 without Location).
+    case sun = "sunset"
+    /// `warmFrom`–`warmTo`.
+    case custom
 }
 
 /// Persisted app settings. Field names and JSON shape match the Tauri POC so
@@ -60,9 +71,24 @@ struct Settings: Codable, Equatable {
     var excluded: [String] = []
     /// Cleared once the first-run welcome has been dismissed.
     var hasOnboarded: Bool = false
+    /// Warmth master switch and the level it warms to (see `Warmth`).
+    var warmthOn: Bool = false
+    var warmth: Float = Warmth.level(kelvin: 3400)
+    var warmthSchedule: WarmthSchedule = .always
+    /// Minutes since midnight for the custom schedule.
+    var warmFrom: Int = 21 * 60
+    var warmTo: Int = 7 * 60
+    /// Hold the built-in display at its full brightness setting and dim in
+    /// software instead, so a panel that pulses when dimmed never has to.
+    var flickerFree: Bool = false
+    /// Turn off temporal dithering on every display pipe.
+    var reduceDither: Bool = false
+    /// ⌃⌥1–5 apply the warmth presets.
+    var presetHotkeys: Bool = true
 
     // Tolerate missing fields from older versions of the file.
     init() {}
+    private static let defaults = Settings()
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Per-field `try?`: one unknown enum case or bad value (e.g. a newer
@@ -76,6 +102,17 @@ struct Settings: Codable, Equatable {
         automationEnabled = (try? c.decode(Bool.self, forKey: .automationEnabled)) ?? false
         excluded = (try? c.decode([String].self, forKey: .excluded)) ?? []
         hasOnboarded = (try? c.decode(Bool.self, forKey: .hasOnboarded)) ?? false
+        let d = Settings.defaults
+        warmthOn = (try? c.decode(Bool.self, forKey: .warmthOn)) ?? d.warmthOn
+        warmth = (try? c.decode(Float.self, forKey: .warmth)).flatMap {
+            $0.isFinite ? min(1, max(0, $0)) : nil
+        } ?? d.warmth
+        warmthSchedule = (try? c.decode(WarmthSchedule.self, forKey: .warmthSchedule)) ?? d.warmthSchedule
+        warmFrom = (try? c.decode(Int.self, forKey: .warmFrom)).map { (($0 % 1440) + 1440) % 1440 } ?? d.warmFrom
+        warmTo = (try? c.decode(Int.self, forKey: .warmTo)).map { (($0 % 1440) + 1440) % 1440 } ?? d.warmTo
+        flickerFree = (try? c.decode(Bool.self, forKey: .flickerFree)) ?? d.flickerFree
+        reduceDither = (try? c.decode(Bool.self, forKey: .reduceDither)) ?? d.reduceDither
+        presetHotkeys = (try? c.decode(Bool.self, forKey: .presetHotkeys)) ?? d.presetHotkeys
     }
 }
 
@@ -179,11 +216,14 @@ enum ConfigFiles {
         save(encodeSavedLevels(entries), to: levels)
     }
 
-    static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+    /// `quarantine: false` is for hot-reload: a file caught mid-save by an
+    /// editor is simply not applied yet, rather than renamed out from under it.
+    static func load<T: Decodable>(_ type: T.Type, from url: URL, quarantine: Bool = true) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil } // missing = normal
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch {
+            guard quarantine else { return nil }
             // Corrupt/unreadable: preserve it as .bad rather than let the next
             // save silently overwrite the user's real data.
             let bad = url.appendingPathExtension("bad")
