@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreGraphics
 import Foundation
 
@@ -46,7 +47,10 @@ final class KeyTap {
     /// Set when macOS switches a tap off; the watchdog re-arms it.
     private let osDisabledTap = Locked(false)
     /// Tap thread only: whether the last NX brightness key-down was consumed.
-    private var nxDownConsumed = true
+    /// Defaults to "passed through", and returns to it whenever Luma could
+    /// have missed a key-down (paused, tap just installed), so a key-up is
+    /// only ever swallowed when its own key-down was.
+    private var nxDownConsumed = false
     /// The installed ports, readable from any thread so a revoke can kill
     /// them without waiting for the tap thread.
     private let livePorts = Locked<[CFMachPort]>([])
@@ -133,7 +137,10 @@ final class KeyTap {
         breaker.withLock { if $0.tripped, !store.paused.get() { $0 = TapBreaker() } }
         guard trusted, !breaker.withLock({ $0.tripped }) else { return }
         let missing = livePorts.get().count < 2
-        if missing || osDisabledTap.get() { onTapThread { $0.maintain() } }
+        // A tap macOS switched off for user input stays off for as long as
+        // any app holds Secure Input; this pass re-arms it once that ends.
+        let rearm = osDisabledTap.get() && !IsSecureEventInputEnabled()
+        if missing || rearm { onTapThread { $0.maintain() } }
     }
 
     /// Tap thread: drop dead ports, re-enable a tap macOS switched off, and
@@ -143,8 +150,10 @@ final class KeyTap {
         if let port = keyPort, !CFMachPortIsValid(port) { teardownTaps() }
         if let port = scrollPort, !CFMachPortIsValid(port) { teardownTaps() }
         guard Accessibility.trusted, !breaker.withLock({ $0.tripped }) else { return }
-        if osDisabledTap.withLock({ flag -> Bool in defer { flag = false }; return flag }) {
+        if osDisabledTap.get(), !IsSecureEventInputEnabled() {
+            osDisabledTap.set(false)
             enableTaps()
+            Log.note("key tap re-armed after a user-input disable")
         }
         if Self.needsTapRecreation(trusted: true, hasKeyTap: keyPort != nil,
                                    hasScrollTap: scrollPort != nil), createTaps() {
@@ -202,6 +211,7 @@ final class KeyTap {
     /// active key tap couldn't be made (trust not yet propagated).
     private func createTaps() -> Bool {
         teardownTaps()
+        nxDownConsumed = false
         // Never install an active tap without trust: that is the state that
         // freezes input, so don't create it even for a moment.
         guard Accessibility.trusted else { return false }
@@ -256,10 +266,14 @@ final class KeyTap {
     /// user resumes.
     private func tapWasDisabled(byTimeout: Bool) {
         guard Accessibility.trusted else { killTaps(reason: "disabled without trust"); return }
-        // A user-input disable is not re-armed from inside the callback; the
-        // watchdog does it on its next pass, which rate-limits it and repeats
-        // the trust and breaker checks.
-        guard byTimeout else { osDisabledTap.set(true); return }
+        // A user-input disable is never re-armed from inside the callback.
+        // The watchdog does it, only once no app holds Secure Input, and
+        // after repeating the trust and breaker checks.
+        guard byTimeout else {
+            osDisabledTap.set(true)
+            Log.note("key tap disabled by macOS for user input; waiting to re-arm")
+            return
+        }
         if strike() {
             enableTaps()
         } else {
@@ -304,6 +318,7 @@ final class KeyTap {
             }
         }
         if store.paused.get() {
+            nxDownConsumed = false
             return Unmanaged.passUnretained(event) // paused: pass through untouched
         }
 
