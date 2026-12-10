@@ -28,6 +28,10 @@ final class Store: @unchecked Sendable {
     // never contends with a display rescan.
     let paused = Locked(false)
     let overTray = Locked(false)
+    /// Height of the menu-bar strip, taken from the status item's own window
+    /// whenever the pointer enters it. A notch or camera island makes the
+    /// strip taller than the classic 28 pt, by an amount no API states.
+    let menuBarStrip = Locked<CGFloat>(28)
     let legacyFKeys: Locked<Bool>
     let flipMask: Locked<UInt64>
 

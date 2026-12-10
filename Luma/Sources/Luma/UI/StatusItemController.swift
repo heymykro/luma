@@ -180,6 +180,10 @@ final class StatusItemController: NSObject {
     // Swift names would export as mouseEnteredWith:/mouseExitedWith: — pin the
     // exact selectors NSTrackingArea sends, or these never fire.
     @objc(mouseEntered:) func mouseEntered(with event: NSEvent) {
+        // Measure the strip from the item's own window: right on a plain
+        // display, under a notch and under a camera island alike.
+        let measured = statusItem?.button?.window?.frame.height ?? 0
+        store.menuBarStrip.set(max(measured, NSStatusBar.system.thickness, 28))
         store.overTray.set(true)
         onHover?(true)
     }

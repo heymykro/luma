@@ -19,6 +19,7 @@ _Fixes a system-wide keyboard and mouse freeze. Update from 0.2.0-beta.2 as soon
 - Luma's safety checks moved off the thread that handles your keystrokes, and its scroll listener now runs only while the pointer is over the menu-bar icon instead of waking Luma for every scroll in every app.
 - A brightness key that Luma passes through to macOS now has its key-up passed through too.
 - After an automatic pause, the right-click menu offers **Resume Luma**.
+- Scrolling over the menu-bar icon no longer stops working when the pointer is in the lower part of the icon on a notched display; the menu-bar height is now measured, not assumed.
 
 ### Changed
 

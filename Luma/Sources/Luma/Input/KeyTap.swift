@@ -362,7 +362,7 @@ final class KeyTap {
         // owns the flag, but menu tracking can swallow its exit event, so
         // verify the pointer is still in the menu-bar strip and self-heal.
         if type == .scrollWheel, store.overTray.get() {
-            if !DisplayManager.pointInMenuBar(event.location) {
+            if !DisplayManager.pointInMenuBar(event.location, strip: store.menuBarStrip.get()) {
                 store.overTray.set(false)
                 if let port = scrollPort { CGEvent.tapEnable(tap: port, enable: false) }
                 return Unmanaged.passUnretained(event)
