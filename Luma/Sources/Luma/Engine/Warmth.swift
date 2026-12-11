@@ -145,6 +145,26 @@ enum Warmth {
     /// How long a switch, preset or shortcut takes to change the screen.
     static let fadeDuration: TimeInterval = 0.5
 
+    /// One frame of warmth following a moving target, `dt` seconds after the
+    /// last: it closes a fixed share of the gap each moment, so it eases out,
+    /// settles in about half a second, and a target that moves on mid-way
+    /// (a drag after a click) is simply followed, never restarted or jumped.
+    static func chase(_ current: Float, to target: Float, dt: TimeInterval) -> Float {
+        let next = current + (target - current) * Float(1 - exp(-max(0, dt) / 0.1))
+        return abs(target - next) < 0.0015 ? target : next
+    }
+
+    /// The same glide for the colour on screen, channel by channel. The slider's
+    /// scale is not even in colour (below 2700K the hue moves about eight times
+    /// faster per step, and blue is gone by 1900K), so gliding the level would
+    /// crawl, lurch through the steep part, then stall. Gliding the colour moves
+    /// it evenly, whatever stretch of the scale it crosses.
+    static func chase(_ current: RGB, to target: RGB, dt: TimeInterval) -> RGB {
+        RGB(r: chase(current.r, to: target.r, dt: dt),
+            g: chase(current.g, to: target.g, dt: dt),
+            b: chase(current.b, to: target.b, dt: dt))
+    }
+
     /// Where a fade from one level to another is at `progress` (0...1): eased
     /// at both ends, through every warmth in between, so the screen glides
     /// along the same scale the slider travels rather than cross-fading.

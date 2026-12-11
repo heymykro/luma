@@ -35,6 +35,9 @@ final class AppModel: ObservableObject {
     @Published var axTrusted = true
     @Published var launchAtLogin = false
     @Published var panelMaxHeight: CGFloat = 700
+    /// Set while the panel opens with a greeting (a launch by hand); cleared
+    /// to lift it away.
+    @Published var greeting: Greeting.Words?
 
     let controller: BrightnessController
     /// The header mark, kept in step with the menu-bar icon by the app delegate.
@@ -102,20 +105,10 @@ final class AppModel: ObservableObject {
     private var holdUntil: Date?
 
     /// The warm window in minutes since midnight, for the selected schedule.
-    func warmWindow(_ s: Settings, on date: Date = Date()) -> (from: Int, to: Int) {
+    func warmWindow(_ s: Settings) -> (from: Int, to: Int) {
         switch s.warmthSchedule {
         case .always: return (0, 0)
         case .custom: return (s.warmFrom, s.warmTo)
-        case .sun:
-            guard let here = LocationOnce.shared.coordinate,
-                  let solar = SolarTimes.riseAndSet(latitude: here.latitude,
-                                                    longitude: here.longitude, on: date)
-            else { return (21 * 60, 7 * 60) }
-            func minutes(_ d: Date) -> Int {
-                let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-                return (c.hour ?? 0) * 60 + (c.minute ?? 0)
-            }
-            return (minutes(solar.sunset), minutes(solar.sunrise))
         }
     }
 
@@ -123,7 +116,7 @@ final class AppModel: ObservableObject {
         let s = store.settings.get()
         guard s.warmthOn else { return 0 }
         guard s.warmthSchedule != .always else { return s.warmth }
-        let window = warmWindow(s, on: date)
+        let window = warmWindow(s)
         let c = Calendar.current.dateComponents([.hour, .minute], from: date)
         let ramp = Warmth.scheduleRamp(minute: (c.hour ?? 0) * 60 + (c.minute ?? 0),
                                        from: window.from, to: window.to)
@@ -140,30 +133,44 @@ final class AppModel: ObservableObject {
     /// Re-evaluate and repaint. Cheap when nothing moved; called on a
     /// one-minute tick, on wake, and after every warmth edit.
     ///
-    /// `animated` is for a deliberate, one-off change (the switch, a preset,
-    /// a shortcut): the screen fades there instead of snapping. A slider
-    /// drag and the schedule's own minute-by-minute steps are not animated;
-    /// either one takes over from a fade in progress.
+    /// Any jump glides: `animated` changes (the switch, a preset, a shortcut)
+    /// and any change bigger than a few percent, such as a click further along
+    /// the slider. The small steps of a drag and the schedule's own
+    /// minute-by-minute steps are painted directly. Anything that arrives while
+    /// a glide is running becomes its new target, so a click followed by a drag
+    /// stays one smooth movement.
     func applyWarmth(force: Bool = false, animated: Bool = false) {
         let target = effectiveWarmth()
-        guard animated, !force, abs(target - warmthNow) > 0.01 else {
+        fadeTarget = target
+        if fadeTimer != nil, !force { return }   // already gliding: it follows the new target
+        // A jump (a click along the slider, a preset, the switch) glides there;
+        // the small steps of a drag or a schedule tick are painted as they come.
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // (No change at all is never a glide: nothing gets repainted.)
+        guard !force, !reduce, abs(target - warmthNow) > 0.001,
+              animated || abs(target - warmthNow) > 0.03 else {
             fadeTimer?.invalidate()
             fadeTimer = nil
             guard force || abs(target - warmthNow) > 0.001 else { return }
             warmthNow = target
-            controller.setWarmth(level: target)
+            tintNow = Warmth.rgb(target)
+            controller.setWarmth(tint: tintNow)
             return
         }
-        fadeTimer?.invalidate()
-        let start = warmthNow, began = Date()
-        // `.common`, so the fade keeps running while a control is tracking.
+        var last = Date()
+        // `.common`, so the glide keeps running while a control is tracking.
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            let progress = Date().timeIntervalSince(began) / Warmth.fadeDuration
-            let level = Warmth.fade(from: start, to: target, progress: progress)
+            let now = Date(), dt = now.timeIntervalSince(last)
+            last = now
+            // The level (the slider's handle) and the colour glide side by side;
+            // the screen is painted from the colour, so it changes evenly.
+            let level = Warmth.chase(self.warmthNow, to: self.fadeTarget, dt: dt)
+            let goal = Warmth.rgb(self.fadeTarget)
+            self.tintNow = Warmth.chase(self.tintNow, to: goal, dt: dt)
             self.warmthNow = level
-            self.controller.setWarmth(level: level)
-            if progress >= 1 {
+            self.controller.setWarmth(tint: self.tintNow)
+            if level == self.fadeTarget, self.tintNow == goal {
                 timer.invalidate()
                 self.fadeTimer = nil
             }
@@ -173,6 +180,9 @@ final class AppModel: ObservableObject {
     }
 
     private var fadeTimer: Timer?
+    /// The colour last painted, where a glide starts from.
+    private var tintNow = Warmth.RGB.neutral
+    private var fadeTarget: Float = 0
 
     /// Pin the current schedule phase so a manual change shows immediately.
     private func holdManualChange() {
@@ -221,10 +231,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Dragging means you want it on and visible now, schedule or not.
+    /// Pressing the slider while warmth is off is the one touch that isn't a
+    /// continuation of anything: the screen would jump from neutral to
+    /// wherever the press landed, so that first step fades in like the switch.
     func setWarmthLevel(_ level: Float, animated: Bool = false) {
+        let fromOff = !store.settings.get().warmthOn
         updateSettings { $0.warmth = min(1, max(0, level)); $0.warmthOn = true }
         holdManualChange()
-        applyWarmth(animated: animated)
+        applyWarmth(animated: animated || fromOff)
     }
 
     /// luma://warm. A level of 0 means off; `on: false` beside a level stores
@@ -259,14 +273,6 @@ final class AppModel: ObservableObject {
     func setWarmthSchedule(_ schedule: WarmthSchedule) {
         updateSettings { $0.warmthSchedule = schedule }
         holdUntil = nil
-        // The fix is asked for here and nowhere else: only someone who picked
-        // a sunset schedule has any reason to be prompted.
-        if schedule == .sun, LocationOnce.shared.coordinate == nil {
-            LocationOnce.shared.request { [weak self] in
-                self?.objectWillChange.send()
-                self?.applyWarmth()
-            }
-        }
         applyWarmth()
     }
 
@@ -276,35 +282,17 @@ final class AppModel: ObservableObject {
         applyWarmth()
     }
 
-    /// Whether tonight's real sunset and sunrise are known (a location fix
-    /// landed); otherwise the sunset schedule runs on its fixed fallback.
-    var hasSunTimes: Bool { LocationOnce.shared.coordinate != nil }
-
     /// What the panel says while warmth is on but waiting for its window.
     var warmStartText: String {
-        let from = warmWindow(settings).from
-        return String(format: "From %02d:%02d", from / 60, from % 60)
+        let window = warmWindow(settings)
+        guard window.from != window.to else { return "Never" }   // equal times are an empty window
+        return String(format: "From %02d:%02d", window.from / 60, window.from % 60)
     }
 
     /// Which Settings page to show next time it opens ("displays"), if any.
     @Published var requestedSettingsPage: String?
-
-    /// "Sunset to sunrise · 16:42–07:31", or why the times are a guess.
-    var scheduleLine: String {
-        let s = settings
-        func clock(_ m: Int) -> String { String(format: "%02d:%02d", m / 60, m % 60) }
-        let w = warmWindow(s)
-        switch s.warmthSchedule {
-        case .always: return "On whenever warmth is on"
-        case .custom: return "\(clock(w.from))–\(clock(w.to))"
-        case .sun:
-            if LocationOnce.shared.coordinate == nil {
-                return LocationOnce.shared.isDenied || LocationOnce.shared.isUnavailable
-                    ? "No location · using 21:00–07:00" : "Finding sunset\u{2026}"
-            }
-            return "\(clock(w.from))–\(clock(w.to))"
-        }
-    }
+    /// A setting to point at once its page is showing ("subZero").
+    @Published var spotlightSetting: String?
 
     func setFlickerFree(_ on: Bool) {
         controller.setFlickerFree(on)

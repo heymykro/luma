@@ -45,10 +45,20 @@ enum HUDPosition: String, Codable, CaseIterable {
 enum WarmthSchedule: String, Codable, CaseIterable {
     /// Warm whenever the switch is on.
     case always
-    /// Sunset to sunrise where you are (fixed 21:00–07:00 without Location).
-    case sun = "sunset"
-    /// `warmFrom`–`warmTo`.
+    /// `warmFrom`–`warmTo`: 21:00–07:00 until changed in Settings.
     case custom
+
+    /// Test builds of 0.3.0 also had a by-location "sunset" schedule. It is
+    /// gone; a settings file that still names it keeps its schedule, on the
+    /// set times.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let value = WarmthSchedule(rawValue: raw == "sunset" ? "custom" : raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "unknown schedule \(raw)"))
+        }
+        self = value
+    }
 }
 
 /// Persisted app settings. Field names and JSON shape match the Tauri POC so

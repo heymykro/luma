@@ -17,13 +17,25 @@ SWIFT_FLAGS     ?= -Xswiftc -Osize
 .PHONY: app release clean
 
 app:
+	@xcrun --find actool >/dev/null 2>&1 || \
+		{ echo "make app needs the full Xcode 26 app for actool: sudo xcode-select -s /Applications/Xcode.app" >&2; exit 1; }
 	swift build -c release $(SWIFT_FLAGS)
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp $(BINARY) $(APP)/Contents/MacOS/Luma
 	strip -S -x $(APP)/Contents/MacOS/Luma
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
-	cp Resources/icon.icns $(APP)/Contents/Resources/
+	# The Liquid Glass icon, compiled the way Xcode does: macOS 26 draws it live in
+	# every icon style; older macOS uses the flat copies and Luma.icns it also writes.
+	# Absolute paths: actool hands the work to a long-lived helper that resolves
+	# relative paths against its own folder, which can be another checkout's.
+	# It reports problems on stdout and still exits 0, so check what it wrote.
+	xcrun actool $(CURDIR)/Resources/Luma.icon --compile $(CURDIR)/$(APP)/Contents/Resources \
+		--output-partial-info-plist $(CURDIR)/build/icon-info.plist --app-icon Luma \
+		--target-device mac --platform macosx --minimum-deployment-target 13.0 \
+		--optimization space --errors --warnings >/dev/null
+	@test -f $(APP)/Contents/Resources/Assets.car -a -f $(APP)/Contents/Resources/Luma.icns || \
+		{ echo "actool wrote no icon into $(APP)" >&2; exit 1; }
 	cp ../LICENSE $(APP)/Contents/Resources/LICENSE.txt
 	printf 'APPL????' > $(APP)/Contents/PkgInfo
 	codesign --force --sign "$(SIGN_IDENTITY)" --options runtime $(APP)
@@ -54,12 +66,16 @@ release:
 		{ echo "release app is missing hardened runtime" >&2; exit 1; }
 	@codesign -d --requirements - $(APP) 2>&1 | grep -q 'designated => cdhash' || \
 		{ echo "anonymous release must use its cdhash designated requirement" >&2; exit 1; }
+	@test -f $(APP)/Contents/Resources/Assets.car -a -f $(APP)/Contents/Resources/Luma.icns || \
+		{ echo "release app is missing its compiled icon" >&2; exit 1; }
+	@test -z "$$(codesign -d --entitlements - $(APP) 2>/dev/null)" || \
+		{ echo "release app must carry no entitlements" >&2; exit 1; }
 	@ditto -c -k --norsrc --keepParent $(APP) $(RELEASE_STAGE)/Luma-$(VERSION).zip
 	@unzip -tq $(RELEASE_STAGE)/Luma-$(VERSION).zip >/dev/null
 	@if unzip -Z1 $(RELEASE_STAGE)/Luma-$(VERSION).zip | grep -Eq '(^|/)\._|^__MACOSX/'; then \
 		echo "release ZIP contains AppleDouble metadata" >&2; exit 1; \
 	fi
-	@T=$$(mktemp -d); trap 'rm -rf "$$T"' EXIT; \
+	@set -e; T=$$(mktemp -d); trap 'rm -rf "$$T"' EXIT; \
 		ditto -x -k $(RELEASE_STAGE)/Luma-$(VERSION).zip "$$T"; \
 		codesign --verify --deep --strict --verbose=2 "$$T/Luma.app"; \
 		test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$$T/Luma.app/Contents/Info.plist")" = "$(VERSION)"; \

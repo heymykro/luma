@@ -349,6 +349,16 @@ final class KeyTap {
                     guard (data1 >> 8) & 0xFF == Self.nxKeyDownState else {
                         return nxDownConsumed ? nil : Unmanaged.passUnretained(event)
                     }
+                    // A held key keeps the verdict of its first press. The
+                    // route depends on where the pointer is, so deciding again
+                    // on each auto-repeat could hand macOS repeats without
+                    // their key-down, or a key-down without its key-up.
+                    if data1 & 1 != 0 {
+                        guard nxDownConsumed else { return Unmanaged.passUnretained(event) }
+                        _ = step(up: key == Self.nxKeyBrightnessUp, event: event,
+                                 quarter: quarterStep(event))
+                        return nil
+                    }
                     let result = step(up: key == Self.nxKeyBrightnessUp, event: event,
                                       quarter: quarterStep(event))
                     nxDownConsumed = result == nil
@@ -387,9 +397,10 @@ final class KeyTap {
             && flags & CGEventFlags.maskShift.rawValue != 0
     }
 
-    /// Route a brightness step — or pass the key through when there's nothing
-    /// to adjust (excluded/uncontrollable target), so macOS still handles the
-    /// built-in natively instead of the key feeling dead.
+    /// Route a brightness step. When there is nothing for Luma to adjust the
+    /// key goes back to macOS if its native handling would land on the right
+    /// display (so the built-in never feels dead), and is dropped otherwise:
+    /// see `BrightnessController.keyRoute`.
     private func step(up: Bool, event: CGEvent, quarter: Bool) -> Unmanaged<CGEvent>? {
         // Option+Shift is the macOS fine-adjust chord. Suppress routing only
         // when the configured flip key is part of that chord; a separately held
@@ -397,10 +408,10 @@ final class KeyTap {
         let fineMask = CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskShift.rawValue
         let suppressFlip = quarter && store.flipMask.get() & fineMask != 0
         let invert = suppressFlip ? false : flipHeld(event)
-        guard controller.hasAdjustableTarget(invertRouting: invert, at: event.location) else {
-            return controller.usesUnderMouseRouting(invertRouting: invert)
-                ? nil
-                : Unmanaged.passUnretained(event)
+        switch controller.keyRoute(invertRouting: invert, at: event.location) {
+        case .adjust: break
+        case .passThrough: return Unmanaged.passUnretained(event)
+        case .swallow: return nil
         }
         let magnitude = quarter ? Self.step / 4 : Self.step
         enqueue(delta: up ? magnitude : -magnitude, invert: invert)

@@ -174,13 +174,14 @@ struct GradientSlider: View {
                 // title and value above it; the handle travels inside it.
                 Capsule().fill(.quaternary)
                     .frame(height: Self.track)
-                // The full gradient, revealed up to the middle of the handle,
-                // so a colour always sits at the same place on the track.
+                // The full gradient, revealed up to just under the handle with a
+                // round end, so a colour always sits at the same place on the
+                // track and a see-through (switched off) handle shows no cut.
                 let filled = Capsule()
                     .fill(LinearGradient(colors: fill, startPoint: .leading, endPoint: .trailing))
                     .frame(height: Self.track)
                     .mask(alignment: .leading) {
-                        Rectangle().frame(width: x + Self.thumb / 2)
+                        Capsule().frame(width: x + Self.track)
                     }
                 if glow {
                     // A blurred copy of the filled part, faded in from left to
@@ -257,8 +258,13 @@ private struct SliderHandle: View {
     var body: some View {
         Group {
             if #available(macOS 26.0, *), pressed {
-                Capsule().fill(.clear)
-                    .glassEffect(.regular.interactive(), in: Capsule())
+                // Held, the handle turns to clear glass, like the system's own
+                // sliders: a lens over the track with a bright rim. Regular
+                // glass over this dark panel read as a dark blob.
+                Capsule().fill(Color.white.opacity(0.22))
+                    .glassEffect(.clear.interactive(), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
             } else {
                 Capsule().fill(.white)
                     .shadow(color: .black.opacity(0.2), radius: 1.5, y: 0.5)

@@ -34,6 +34,11 @@ Unscheduled, roughly in order of how often they come up.
 - **Contrast and volume.** Same story: VCP 0x12 and 0x62.
 - **XDR headroom.** Unlock the full brightness range on Pro Display XDR and
   built-in XDR panels beyond the standard slider ceiling.
+- **Camera-island MacBook Pro (help wanted).** Luma has not been run on the 2026 OLED
+  models. Reports with Copy Diagnostics, and pull requests from someone who owns
+  one, are welcome ([#2](https://github.com/heymykro/luma/issues/2)).
+- **Use the system indicator.** An option to hide Luma's indicator, and to show
+  macOS's own where macOS provides one ([#2](https://github.com/heymykro/luma/issues/2)).
 - **CLI.** Deliberately deferred. The URL scheme covers most scripting today.
 
 ## Known gaps
@@ -62,12 +67,12 @@ quietly forgotten.
 - Brightness keys, media keys and rotary knobs, routed to all displays or the
   one under the pointer
 - Sub-zero dimming below the hardware floor
-- Menu bar gauge, notch-style HUD, profiles and presets
+- Menu bar gauge, an on-screen indicator you can drag, and presets
 - `luma://` URL scheme
 - In-app update checks with release notes
 - Homebrew cask: `brew install --cask heymykro/tap/luma`
 - Warmth to hard red through Luma's own gamma table, with presets, ⌃⌥1–5,
-  and a faded schedule (always / sunset to sunrise / custom)
+  and a faded schedule (always, or between set times)
 - Flicker-free built-in display and a reduce-dithering switch
 - Earlier: warmth via Night Shift, with its schedule (off / sunset to sunrise / custom
   times), driven through `CBBlueLightClient` rather than a second gamma layer

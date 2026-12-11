@@ -416,6 +416,27 @@ final class LumaTests: XCTestCase {
     }
 
     func testWarmthFadeIsEasedAndLandsExactly() {
+        // the glide: eases out towards the target, follows a moved target, and lands exactly
+        var w: Float = 0.2
+        var frames = 0
+        while w != 0.8, frames < 600 { w = Warmth.chase(w, to: 0.8, dt: 1.0 / 60); frames += 1 }
+        XCTAssertEqual(w, 0.8)
+        XCTAssertLessThan(frames, 60)            // settles within a second
+        XCTAssertGreaterThan(frames, 10)         // but is not a jump
+        let first = Warmth.chase(0.2, to: 0.8, dt: 1.0 / 60)
+        XCTAssertGreaterThan(first, 0.2); XCTAssertLessThan(first, 0.4)
+        XCTAssertEqual(Warmth.chase(0.5, to: 0.5, dt: 1.0 / 60), 0.5)
+        // the colour glide moves blue evenly across the steep stretch of the scale, with no lurch:
+        // no single frame takes more than a fifth of the whole change
+        let from = Warmth.rgb(0.33), to = Warmth.rgb(0.8)
+        var c = from, worst: Float = 0, steps = 0
+        while c != to, steps < 600 {
+            let next = Warmth.chase(c, to: to, dt: 1.0 / 60)
+            worst = max(worst, abs(next.b - c.b) / max(0.0001, abs(to.b - from.b)))
+            c = next; steps += 1
+        }
+        XCTAssertEqual(c, to)
+        XCTAssertLessThan(worst, 0.2)
         XCTAssertEqual(Warmth.fade(from: 0, to: 0.8, progress: 0), 0)
         XCTAssertEqual(Warmth.fade(from: 0, to: 0.8, progress: 1), 0.8)
         XCTAssertEqual(Warmth.fade(from: 0, to: 0.8, progress: 7), 0.8)
@@ -477,19 +498,57 @@ final class LumaTests: XCTestCase {
         XCTAssertEqual(odd.warmthSchedule, .always)
     }
 
-    func testSolarTimesAtEquinoxAndPolarDay() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let equinox = try XCTUnwrap(calendar.date(from: DateComponents(
-            year: 2026, month: 3, day: 20, hour: 12
-        )))
-        let times = try XCTUnwrap(SolarTimes.riseAndSet(latitude: 0, longitude: 0, on: equinox))
-        XCTAssertEqual(times.sunset.timeIntervalSince(times.sunrise) / 3600, 12, accuracy: 0.2)
+    func testFloorWatchOffersDarkerOnlyOnAClearWish() {
+        var w = FloorWatch()
+        XCTAssertFalse(w.record(value: 0, previous: 0.0625, now: 0))   // reaching the bottom is not a wish
+        XCTAssertFalse(w.record(value: 0, previous: 0, now: 0.4))       // one push past it
+        XCTAssertFalse(w.record(value: 0, previous: 0, now: 0.8))       // two
+        XCTAssertTrue(w.record(value: 0, previous: 0, now: 1.2))        // three: offer
+        XCTAssertFalse(w.record(value: 0, previous: 0, now: 1.6))       // counts again from here
+        var slow = FloorWatch()
+        XCTAssertFalse(slow.record(value: 0, previous: 0, now: 0))
+        XCTAssertFalse(slow.record(value: 0, previous: 0, now: 5))      // too far apart
+        var up = FloorWatch()
+        XCTAssertFalse(up.record(value: 0, previous: 0, now: 0))
+        XCTAssertFalse(up.record(value: 0.0625, previous: 0, now: 0.3)) // went back up: start over
+        XCTAssertFalse(up.record(value: 0, previous: 0.0625, now: 0.6))
+        XCTAssertFalse(up.record(value: 0, previous: 0, now: 0.9))
+        XCTAssertFalse(up.record(value: 0, previous: 0, now: 1.2))
+        // holding the key (auto-repeat) or scrolling past the bottom is one press, not many
+        var held = FloorWatch()
+        XCTAssertFalse(held.record(value: 0, previous: 0.0625, now: 0))
+        for i in 1...40 { XCTAssertFalse(held.record(value: 0, previous: 0, now: Double(i) * 0.05)) }
+    }
 
-        let solstice = try XCTUnwrap(calendar.date(from: DateComponents(
-            year: 2026, month: 6, day: 21, hour: 12
-        )))
-        XCTAssertNil(SolarTimes.riseAndSet(latitude: 78.22, longitude: 15.63, on: solstice))
+    func testGreetingByTimeOfDay() {
+        XCTAssertEqual(Greeting.words(hour: 9, fullName: "Sam Lee").title, "Good morning, Sam.")
+        XCTAssertEqual(Greeting.words(hour: 14, fullName: "Sam Lee").line, "Luma is here to help\nbrighten your day.")
+        XCTAssertEqual(Greeting.words(hour: 20, fullName: "Sam").title, "Good evening, Sam.")
+        XCTAssertEqual(Greeting.words(hour: 2, fullName: "").title, "Hello.")
+        // an account name that is not a name gets no name
+        XCTAssertEqual(Greeting.words(hour: 9, fullName: "user123").title, "Good morning.")
+    }
+
+    func testLoginLaunchStaysQuiet() {
+        // marked by macOS as a login item: quiet, whatever else
+        XCTAssertTrue(LaunchAtLogin.startedByLogin(marked: true, loginItemOn: false, sinceLogin: nil))
+        // unmarked, but the login item is on and the user logged in moments ago: quiet
+        XCTAssertTrue(LaunchAtLogin.startedByLogin(marked: false, loginItemOn: true, sinceLogin: 12))
+        // opened by hand: later in the session, with the login item off, or with no login record
+        XCTAssertFalse(LaunchAtLogin.startedByLogin(marked: false, loginItemOn: true, sinceLogin: 600))
+        XCTAssertFalse(LaunchAtLogin.startedByLogin(marked: false, loginItemOn: false, sinceLogin: 12))
+        XCTAssertFalse(LaunchAtLogin.startedByLogin(marked: false, loginItemOn: true, sinceLogin: nil))
+        XCTAssertFalse(LaunchAtLogin.startedByLogin(marked: false, loginItemOn: true, sinceLogin: -5))
+    }
+
+    func testRetiredSunsetScheduleBecomesSetTimes() throws {
+        // test builds of 0.3.0 could save "sunset"; it must stay a schedule, on the default 21:00–07:00
+        let was = try JSONDecoder().decode(Settings.self, from: Data(#"{"warmthSchedule":"sunset","warmthOn":true}"#.utf8))
+        XCTAssertEqual(was.warmthSchedule, .custom)
+        XCTAssertEqual(was.warmFrom, 21 * 60)
+        XCTAssertEqual(was.warmTo, 7 * 60)
+        let saved = try JSONEncoder().encode(was)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("sunset"))
     }
 
     func testUpdateIsOfferedOnlyWhileNewer() {
@@ -499,5 +558,61 @@ final class LumaTests: XCTestCase {
         XCTAssertNil(Updater.pending("v0.3.0", current: "0.3.0"))
         XCTAssertNil(Updater.pending("v0.2.0-beta.2", current: "0.2.0-beta.3"))
         XCTAssertNil(Updater.pending("", current: "0.2.0-beta.3"))
+    }
+
+    func testKeyRouteNeverDeadensTheBuiltIn() {
+        func d(_ id: CGDirectDisplayID, builtin: Bool = false, backend: Backend = .ddc,
+               excluded: Bool = false) -> DisplayInfo {
+            DisplayInfo(id: id, name: "", builtin: builtin, backend: backend,
+                        brightness: 1, excluded: excluded, uuid: nil)
+        }
+        typealias C = BrightnessController
+        let desk = [d(1), d(2, backend: .none), d(3, builtin: true, backend: .apple, excluded: true)]
+        // all displays: adjust while anything is controllable, else hand back
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: false, pointerDisplay: nil), .adjust)
+        XCTAssertEqual(C.keyRoute(displays: [desk[2]], underPointer: false, pointerDisplay: nil), .passThrough)
+        // under pointer: a controllable display adjusts, the built-in included
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: true, pointerDisplay: 1), .adjust)
+        XCTAssertEqual(C.keyRoute(displays: [d(3, builtin: true, backend: .apple)],
+                                  underPointer: true, pointerDisplay: 3), .adjust)
+        // an excluded or unmanaged built-in goes back to macOS, which dims that same panel
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: true, pointerDisplay: 3), .passThrough)
+        XCTAssertEqual(C.keyRoute(displays: [d(3, builtin: true, backend: .none)],
+                                  underPointer: true, pointerDisplay: 3), .passThrough)
+        // an external Luma can't change is dropped: macOS would dim the built-in instead
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: true, pointerDisplay: 2), .swallow)
+        XCTAssertEqual(C.keyRoute(displays: [d(1, excluded: true), desk[2]],
+                                  underPointer: true, pointerDisplay: 1), .swallow)
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: true, pointerDisplay: 99), .swallow)
+        XCTAssertEqual(C.keyRoute(displays: desk, underPointer: true, pointerDisplay: nil), .swallow)
+        // a desktop Mac with a Studio Display: pointing at a screen Luma can't change must not dim the Studio Display
+        let studio = d(4, backend: .apple)
+        XCTAssertEqual(C.keyRoute(displays: [studio, d(1, excluded: true)], underPointer: true, pointerDisplay: 1), .swallow)
+        XCTAssertEqual(C.keyRoute(displays: [studio, d(2, backend: .none)], underPointer: true, pointerDisplay: 2), .swallow)
+        // with no built-in to protect (desktop Mac, closed lid, list not scanned yet) the key goes back
+        XCTAssertEqual(C.keyRoute(displays: [d(1, excluded: true)], underPointer: true, pointerDisplay: 1), .passThrough)
+        XCTAssertEqual(C.keyRoute(displays: [d(1, backend: .none)], underPointer: true, pointerDisplay: 1), .passThrough)
+        XCTAssertEqual(C.keyRoute(displays: [], underPointer: true, pointerDisplay: 5), .passThrough)
+        XCTAssertEqual(C.keyRoute(displays: [], underPointer: false, pointerDisplay: nil), .passThrough)
+    }
+
+    func testGlideEasesAndLands() {
+        typealias C = BrightnessController
+        // lands exactly, whichever way it is going, and never overshoots
+        XCTAssertEqual(C.glideLevel(from: 0.5, to: 0.5625, progress: 0), 0.5)
+        XCTAssertEqual(C.glideLevel(from: 0.5, to: 0.5625, progress: 1), 0.5625)
+        XCTAssertEqual(C.glideLevel(from: 0.5, to: 0.25, progress: 7), 0.25)
+        XCTAssertEqual(C.glideLevel(from: 0.5, to: 0.25, progress: -1), 0.5)
+        var last: Float = 0.8
+        for step in 1...12 {
+            let level = C.glideLevel(from: 0.8, to: 0.2, progress: Double(step) / 12)
+            XCTAssertLessThanOrEqual(level, last)
+            XCTAssertGreaterThanOrEqual(level, 0.2)
+            last = level
+        }
+        // quick away, soft landing: most of the distance is covered in the first half
+        XCTAssertGreaterThan(C.glideLevel(from: 0, to: 1, progress: 0.5), 0.8)
+        // the first frame already moves, so a press is felt at once
+        XCTAssertGreaterThan(C.glideLevel(from: 0, to: 1, progress: C.glideFrame / C.glideDuration), 0.2)
     }
 }

@@ -21,6 +21,44 @@ final class BrightnessController {
     }
     private let rescanState = Locked(RescanState())
 
+    /// A key press doesn't jump the screen to its new level: the output eases
+    /// there over `glideDuration`, as the built-in panel does under macOS's
+    /// own keys. Only the *output* glides. The display's logical level in the
+    /// store is the target from the first moment, so the HUD, the sliders,
+    /// saved levels and the next key press all work from where the screen is
+    /// going, never from a frame on the way.
+    ///
+    /// Backends Luma writes synchronously glide (.apple, .gamma, and the gamma
+    /// half of sub-zero). DDC does not: each write there is a slow, verified
+    /// I2C exchange that the worker already coalesces, and a train of
+    /// intermediate values would only queue up behind a held key.
+    private struct Glide {
+        let backend: Backend
+        let from: Float
+        let to: Float
+        let began: DispatchTime
+        /// The write that owns the display. A newer write of any kind bumps
+        /// the display's generation, and this glide stops.
+        let generation: UInt64
+        /// The last level actually written, for sub-zero's gamma hand-over.
+        var wrote: Float
+    }
+    /// Guarded by `effectsLock`, like every other hardware side effect.
+    private var glides: [CGDirectDisplayID: Glide] = [:]
+    private let glideQueue = DispatchQueue(label: "luma.glide", qos: .userInteractive)
+    static let glideDuration: TimeInterval = 0.2
+    static let glideFrame: TimeInterval = 1.0 / 60
+    /// Below this a step is finer than a frame of glide would be; write it.
+    static let glideThreshold: Float = 0.004
+
+    /// Where a glide is at `progress` (0...1): quick away, soft landing.
+    static func glideLevel(from: Float, to: Float, progress: Double) -> Float {
+        let p = Float(min(1, max(0, progress)))
+        guard p < 1 else { return to }   // land on the level itself, not a rounding of it
+        let eased = 1 - (1 - p) * (1 - p) * (1 - p)
+        return from + (to - from) * eased
+    }
+
     init(store: Store, ddc: DDCWorker) {
         self.store = store
         self.ddc = ddc
@@ -86,10 +124,93 @@ final class BrightnessController {
     /// Set one display; returns the value actually applied.
     @discardableResult
     func apply(id: CGDirectDisplayID, value rawValue: Float) -> Float {
-        withEffects { applySerialized(id: id, value: rawValue) }
+        withEffects { applySerialized(id: id, value: rawValue, glide: false) }
     }
 
-    private func applySerialized(id: CGDirectDisplayID, value rawValue: Float) -> Float {
+    /// One synchronous hardware write of a logical level, for the backends
+    /// Luma writes directly. `previous` is the level the output is leaving.
+    private func writeNow(id: CGDirectDisplayID, backend: Backend, value: Float,
+                          previous: Float, subZero: Bool) -> Bool {
+        switch backend {
+        case .apple:
+            let mapped = subZero ? Self.splitSubZero(value) : (value, Float(1))
+            if subZero {
+                let gammaOK = mapped.1 < 1
+                    ? GammaDimmer.set(id, factor: mapped.1)
+                    : (previous < Self.subZeroTail ? GammaDimmer.clear(id) : true)
+                guard gammaOK else { return false }
+            }
+            let ok = AppleBrightness.set(id, mapped.0)
+            if !ok { Log.note("apple set failed for display \(id)") }
+            return ok
+        case .gamma:
+            return GammaDimmer.set(id, factor: GammaDimmer.floor + value * (1 - GammaDimmer.floor))
+        case .ddc, .none:
+            return false
+        }
+    }
+
+    /// The level a display's output is at right now if it is mid-glide.
+    private func glidePosition(_ id: CGDirectDisplayID) -> Float? {
+        guard let glide = glides[id] else { return nil }
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds &- glide.began.uptimeNanoseconds) / 1e9
+        return Self.glideLevel(from: glide.from, to: glide.to, progress: elapsed / Self.glideDuration)
+    }
+
+    /// Land every glide on its target now. For the paths that are about to
+    /// read the hardware back or reinterpret levels, and so need the output
+    /// to be where the store says it is.
+    private func finishGlides() {
+        let subZero = store.settings.get().subZero
+        for (id, glide) in glides {
+            glides[id] = nil
+            guard let display = store.displays.get().first(where: { $0.id == id }),
+                  display.writeGen == glide.generation, display.backend == glide.backend,
+                  !display.excluded else { continue }
+            _ = writeNow(id: id, backend: glide.backend, value: glide.to,
+                         previous: glide.wrote, subZero: subZero)
+        }
+    }
+
+    private func glideTick(_ id: CGDirectDisplayID, generation: UInt64) {
+        let more = withEffects { () -> Bool in
+            // A tick belongs to the glide that scheduled it. If a newer glide
+            // has taken the display, that one runs its own chain: this one
+            // ends here and leaves the newer glide alone.
+            guard var glide = glides[id], glide.generation == generation else { return false }
+            // Anything that took the display over since (a drag, a newer key
+            // press, an exclusion, a reclassified backend) ends this glide
+            // where it is; the newer writer has already set the output.
+            guard let display = store.displays.get().first(where: { $0.id == id }),
+                  display.writeGen == glide.generation, display.backend == glide.backend,
+                  !display.excluded else {
+                glides[id] = nil
+                return false
+            }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds &- glide.began.uptimeNanoseconds) / 1e9
+            let progress = elapsed / Self.glideDuration
+            let level = progress >= 1 ? glide.to
+                : Self.glideLevel(from: glide.from, to: glide.to, progress: progress)
+            _ = writeNow(id: id, backend: glide.backend, value: level, previous: glide.wrote,
+                         subZero: store.settings.get().subZero)
+            if progress >= 1 {
+                glides[id] = nil
+                return false
+            }
+            glide.wrote = level
+            glides[id] = glide
+            return true
+        }
+        guard more else { return }
+        glideQueue.asyncAfter(deadline: .now() + Self.glideFrame) { [weak self] in
+            self?.glideTick(id, generation: generation)
+        }
+    }
+
+    /// `start`: where the output is known to be, when the caller has just read
+    /// it back from the hardware and it differs from the store's level.
+    private func applySerialized(id: CGDirectDisplayID, value rawValue: Float, glide: Bool,
+                                 start: Float? = nil) -> Float {
         refreshAppleBackend(id: id)
         let value = min(max(rawValue, 0), 1)
         let subZero = store.settings.get().subZero
@@ -106,9 +227,22 @@ final class BrightnessController {
         guard let (backend, generation, previous) = plan else {
             return store.displays.get().first(where: { $0.id == id })?.brightness ?? value
         }
+        // This write owns the output from here. A glide still running towards
+        // an older level stops, and a new one starts from where that one was.
+        // Two different "previous" levels. `from` is where the output visibly
+        // is, which is where a glide must start: mid-glide that is the clock's
+        // position, otherwise the caller's fresh hardware reading, otherwise
+        // the store. `leaving` is the last level Luma actually wrote, which is
+        // what the gamma table was last set for and so what decides sub-zero's
+        // hand-over: the tick that would have cleared the dim on the way up
+        // may not have run yet. Taking the lower errs towards one extra clear.
+        let running = glides[id].flatMap { $0.backend == backend ? $0 : nil }
+        let from = (running != nil ? glidePosition(id) : nil) ?? start ?? previous
+        let leaving = min(previous, running?.wrote ?? previous)
+        glides[id] = nil
 
         switch backend {
-        case .apple, .ddc:
+        case .ddc:
             let mapped = subZero ? Self.splitSubZero(value) : (value, Float(1))
             if subZero {
                 let gammaOK = mapped.1 < 1
@@ -119,16 +253,23 @@ final class BrightnessController {
                     return confirmedLevel(for: id, fallback: value)
                 }
             }
-            if backend == .apple {
-                let ok = AppleBrightness.set(id, mapped.0)
-                if !ok { Log.note("apple set failed for display \(id)") }
-                settle(id: id, generation: generation, logical: value, ok: ok)
-            } else {
-                ddc.set(id, hardware: mapped.0, logical: value, generation: generation)
-            }
-        case .gamma:
-            let ok = GammaDimmer.set(id, factor: GammaDimmer.floor + value * (1 - GammaDimmer.floor))
+            ddc.set(id, hardware: mapped.0, logical: value, generation: generation)
+        case .apple, .gamma:
+            // The first frame is written here and now, so a failure is still
+            // reported to the caller synchronously; the rest follow off-thread.
+            let glides = glide && abs(value - from) > Self.glideThreshold
+            let first = glides
+                ? Self.glideLevel(from: from, to: value, progress: Self.glideFrame / Self.glideDuration)
+                : value
+            let ok = writeNow(id: id, backend: backend, value: first, previous: leaving, subZero: subZero)
             settle(id: id, generation: generation, logical: value, ok: ok)
+            if ok, glides {
+                self.glides[id] = Glide(backend: backend, from: from, to: value, began: .now(),
+                                        generation: generation, wrote: first)
+                glideQueue.asyncAfter(deadline: .now() + Self.glideFrame) { [weak self] in
+                    self?.glideTick(id, generation: generation)
+                }
+            }
         case .none:
             break
         }
@@ -236,6 +377,7 @@ final class BrightnessController {
     private func setSubZeroSerialized(_ enabled: Bool) {
         var settings = store.settings.get()
         guard settings.subZero != enabled else { return }
+        finishGlides()   // the conversion below assumes the backlight is at its level
         var immediateLevels: [String: SavedLevel] = [:]
         var pendingTargets: [(CGDirectDisplayID, Float)] = []
         var gammaToClear: [CGDirectDisplayID] = []
@@ -283,6 +425,7 @@ final class BrightnessController {
     }
 
     private func setExcludedSerialized(id: CGDirectDisplayID, excluded: Bool) {
+        finishGlides()   // "excluded means untouched" starts from a settled level
         guard let display = store.displays.get().first(where: { $0.id == id }),
               let uuid = display.uuid else { return }
         var settings = store.settings.get()
@@ -373,32 +516,63 @@ final class BrightnessController {
         }
     }
 
-    /// Whether a key press would actually change any display right now, under
-    /// the given routing. Lets the tap pass the key through (native handling)
-    /// instead of consuming it into a no-op.
-    /// Runs inside the event-tap callback: lock-free reads of cached state and
-    /// the event's own location only, no WindowServer or hardware calls.
-    func hasAdjustableTarget(invertRouting: Bool, at location: CGPoint) -> Bool {
-        var mode = store.settings.get().keyMode
-        if invertRouting { mode = mode == .all ? .underMouse : .all }
-        let underMouse = mode == .all ? nil : DisplayManager.display(at: location)
-        return store.displays.get().contains {
-            $0.backend != .none && !$0.excluded && (mode == .all || $0.id == underMouse)
-        }
+    /// What the tap should do with a brightness key.
+    enum KeyRoute: Equatable {
+        /// Luma has a display to change: consume the key and adjust.
+        case adjust
+        /// Nothing for Luma to change, and macOS's own handling lands on the
+        /// right display: hand the key back.
+        case passThrough
+        /// Nothing for Luma to change, and macOS would change a *different*
+        /// display than the one the user is pointing at: drop the key.
+        case swallow
     }
 
-    func usesUnderMouseRouting(invertRouting: Bool) -> Bool {
-        let mode = store.settings.get().keyMode
-        return invertRouting ? mode == .all : mode == .underMouse
+    /// Runs inside the event-tap callback: lock-free reads of cached state and
+    /// the event's own location only, no WindowServer or hardware calls.
+    func keyRoute(invertRouting: Bool, at location: CGPoint) -> KeyRoute {
+        var mode = store.settings.get().keyMode
+        if invertRouting { mode = mode == .all ? .underMouse : .all }
+        return Self.keyRoute(
+            displays: store.displays.get(), underPointer: mode == .underMouse,
+            pointerDisplay: mode == .underMouse ? DisplayManager.display(at: location) : nil)
+    }
+
+    /// The decision itself, pure so it can be tested. macOS sends a brightness
+    /// key it receives to the built-in panel, so passing through is right
+    /// whenever that is also where the user means: always in "all displays"
+    /// routing, and in "under pointer" routing when the pointer is on the
+    /// built-in (excluded from Luma, or with no backend of ours). An external
+    /// display Luma can't or mustn't change swallows the key instead, or
+    /// macOS would dim the built-in while the user points somewhere else.
+    /// macOS's keys also drive an attached Apple display (Studio Display, XDR)
+    /// on a desktop Mac or with the lid closed, so that counts as somewhere
+    /// else too; an excluded Apple display keeps backend .apple, so it counts
+    /// as well. When the target is the only such display, macOS changes the
+    /// very display the user points at, so the key goes back. With none at
+    /// all (or before the first scan lands) there is nothing to protect.
+    static func keyRoute(displays: [DisplayInfo], underPointer: Bool,
+                         pointerDisplay: CGDirectDisplayID?) -> KeyRoute {
+        guard underPointer else {
+            return displays.contains { $0.backend != .none && !$0.excluded } ? .adjust : .passThrough
+        }
+        let target = displays.first { $0.id == pointerDisplay }
+        if let target, target.backend != .none, !target.excluded { return .adjust }
+        if target?.builtin == true { return .passThrough }
+        let native = displays.filter { $0.builtin || $0.backend == .apple }
+        if let target, native.count == 1, native[0].id == target.id { return .passThrough }
+        return native.isEmpty ? .passThrough : .swallow
     }
 
     /// Step targets per the routing mode (keys/knob/scroll path).
     /// Returns the value applied to the last target, for the HUD.
-    func adjust(delta: Float, invertRouting: Bool) -> Float? {
-        withEffects { adjustSerialized(delta: delta, invertRouting: invertRouting) }
+    /// `glide: false` is for a continuous gesture (dragging the HUD), which
+    /// should track the pointer like a slider instead of easing after it.
+    func adjust(delta: Float, invertRouting: Bool, glide: Bool = true) -> Float? {
+        withEffects { adjustSerialized(delta: delta, invertRouting: invertRouting, glide: glide) }
     }
 
-    private func adjustSerialized(delta: Float, invertRouting: Bool) -> Float? {
+    private func adjustSerialized(delta: Float, invertRouting: Bool, glide: Bool) -> Float? {
         var mode = store.settings.get().keyMode
         if invertRouting {
             mode = mode == .all ? .underMouse : .all
@@ -415,8 +589,11 @@ final class BrightnessController {
             guard let display = store.displays.get().first(where: { $0.id == display.id }) else { continue }
             // Apple brightness can drift behind us. Convert its raw backlight
             // reading into logical slider space before applying the step.
+            // Mid-glide the hardware reads somewhere on the way, so the step
+            // is taken from the level it is heading for: a held key still
+            // moves one full step per press.
             let current: Float
-            if display.backend == .apple,
+            if glides[display.id] == nil, display.backend == .apple,
                let hardware = AppleBrightness.get(display.id) {
                 current = Self.logicalLevel(backlight: hardware,
                                             previous: display.brightness,
@@ -425,7 +602,9 @@ final class BrightnessController {
                 current = display.brightness
             }
             let value = min(max(current + delta, 0), 1)
-            hudValue = apply(id: display.id, value: value)
+            // `current` is where the screen really is (a fresh reading, when
+            // there was one): start the glide there, not from a stale store level.
+            hudValue = applySerialized(id: display.id, value: value, glide: glide, start: current)
         }
         if hudValue != nil { store.notifyChanged() }
         return hudValue
@@ -457,7 +636,14 @@ final class BrightnessController {
         // Snapshot write generations so slider/key writes that land while the
         // (slow, seconds-long) DDC refresh is in flight aren't clobbered by
         // the stale values the refresh read before them.
-        let stateSnapshot = store.displays.get()
+        // Land glides with the snapshot: the Apple backlight read further down
+        // would otherwise catch a frame on the way and install it as the
+        // level. A glide started after this bumps writeGen and is handled as
+        // a write that raced the rescan.
+        let stateSnapshot = withEffects { () -> [DisplayInfo] in
+            finishGlides()
+            return store.displays.get()
+        }
         let genSnapshot = Dictionary(
             uniqueKeysWithValues: stateSnapshot.map { ($0.id, $0.writeGen) }
         )
@@ -474,7 +660,7 @@ final class BrightnessController {
         // dimming is disqualified below.
         let candidateIDs = DisplayManager.activeDisplayIDs()
         let nonAppleIDs = candidateIDs.filter { DisplayManager.vendor($0) != DisplayManager.appleVendorID }
-        guard let ddcLevels = ddc.refreshSync(ids: nonAppleIDs) else {
+        guard let ddcLevels = ddc.refreshSync(ids: nonAppleIDs, reconnected: removedIDs) else {
             if retryOnTimeout {
                 rescanQueue.asyncAfter(deadline: .now() + 2) { [weak self] in
                     self?.rescanDisplays(removedIDs: removedIDs, retryOnTimeout: false,
@@ -872,6 +1058,7 @@ final class BrightnessController {
     func prepareToQuit() {
         let settings = store.settings.get()
         withEffects {
+            finishGlides()
             handBackPinnedBacklight()
             if settings.reduceDither { Dither.set(enabled: true) }
         }
@@ -896,11 +1083,16 @@ final class BrightnessController {
     /// Tint every managed display. Excluded and unsupported displays are left
     /// alone; a display that refuses a table simply stays neutral.
     func setWarmth(level: Float) {
+        setWarmth(tint: Warmth.rgb(level))
+    }
+
+    /// The colour itself, for a glide that moves through colour, not level.
+    func setWarmth(tint: Warmth.RGB) {
         withEffects {
             let ids = store.displays.get()
                 .filter { !$0.excluded && $0.backend != .none }
                 .map(\.id)
-            GammaDimmer.setTint(Warmth.rgb(level), on: ids)
+            GammaDimmer.setTint(tint, on: ids)
         }
     }
 
@@ -913,6 +1105,7 @@ final class BrightnessController {
         store.updateSettings(settings)
         if !on {
             withEffects {
+                finishGlides()
                 let pinned = store.displays.get().filter {
                     $0.builtin && $0.backend == .gamma && !$0.excluded
                 }
@@ -945,8 +1138,12 @@ final class BrightnessController {
 
     private func refreshAppleLevelsSerialized() {
         let subZero = store.settings.get().subZero
+        // A display mid-glide reads somewhere on the way, and the store already
+        // holds where it is going: skip it, as a pending write is skipped.
+        // This also runs four times a second while the panel is open, so it
+        // must not land glides.
         let snapshot = store.displays.get().filter {
-            $0.backend == .apple && !$0.excluded && !$0.writePending
+            $0.backend == .apple && !$0.excluded && !$0.writePending && glides[$0.id] == nil
         }
         for display in snapshot {
             guard let hardware = AppleBrightness.get(display.id) else { continue }

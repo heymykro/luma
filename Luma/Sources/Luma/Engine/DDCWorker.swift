@@ -10,7 +10,8 @@ import Foundation
 /// flag, and the next pass rebuilds handles once before retrying.
 final class DDCWorker {
     private enum Message {
-        case refresh(ids: [CGDirectDisplayID], reply: ([CGDirectDisplayID: Float?]) -> Void)
+        case refresh(ids: [CGDirectDisplayID], reconnected: Set<CGDirectDisplayID>,
+                     reply: ([CGDirectDisplayID: Float?]) -> Void)
         case set(CGDirectDisplayID, hardware: Float, logical: Float, generation: UInt64)
         case cancel(CGDirectDisplayID)
     }
@@ -18,6 +19,18 @@ final class DDCWorker {
     private let condition = NSCondition()
     private var queue: [Message] = []
     private var monitors: [CGDirectDisplayID: (service: DDCService, max: UInt16)] = [:]
+    /// Displays whose bus stalls for seconds and then never answers (seen on
+    /// HDMI hubs and TV-class panels: 6 to 12 s a read). Not read again while
+    /// they stay connected, so one silent display cannot hold up every scan
+    /// and every key press behind it. Worker thread only.
+    private var silent: Set<CGDirectDisplayID> = []
+    /// Displays that have answered a read this session. A stall on one of
+    /// these is a bad moment (a wake), not a silent panel. Worker thread only.
+    private var answered: Set<CGDirectDisplayID> = []
+    /// Slow failures so far per display. It takes two, in separate scans, to be
+    /// marked silent: a working monitor can stall once while it wakes up or
+    /// right after it is plugged in, and the next scan's read then lands.
+    private var strikes: [CGDirectDisplayID: Int] = [:]
 
     /// Minimum gap between hardware writes. Monitors accept DDC far slower
     /// than a slider drag or a held key produces values; without this the bus
@@ -45,16 +58,18 @@ final class DDCWorker {
     /// Re-enumerate monitors for `ids` and read brightness. The reply maps
     /// id -> 0...1, or nil for monitors that enumerate but won't answer reads
     /// (write-only panels): those stay controllable assuming MCCS max 100.
-    func refresh(ids: [CGDirectDisplayID], reply: @escaping ([CGDirectDisplayID: Float?]) -> Void) {
-        send(.refresh(ids: ids, reply: reply))
+    func refresh(ids: [CGDirectDisplayID], reconnected: Set<CGDirectDisplayID> = [],
+                 reply: @escaping ([CGDirectDisplayID: Float?]) -> Void) {
+        send(.refresh(ids: ids, reconnected: reconnected, reply: reply))
     }
 
     /// Synchronous refresh with timeout, for the display-rescan path.
-    func refreshSync(ids: [CGDirectDisplayID], timeout: TimeInterval = 10) -> [CGDirectDisplayID: Float?]? {
+    func refreshSync(ids: [CGDirectDisplayID], reconnected: Set<CGDirectDisplayID> = [],
+                     timeout: TimeInterval = 30) -> [CGDirectDisplayID: Float?]? {
         let semaphore = DispatchSemaphore(value: 0)
         // Boxed so a reply arriving after the timeout can't race the read below.
         let box = Locked<[CGDirectDisplayID: Float?]>([:])
-        refresh(ids: ids) { levels in
+        refresh(ids: ids, reconnected: reconnected) { levels in
             box.set(levels)
             semaphore.signal()
         }
@@ -116,8 +131,8 @@ final class DDCWorker {
 
             for message in batch {
                 switch message {
-                case .refresh(let ids, let reply):
-                    reply(rebuild(ids: ids))
+                case .refresh(let ids, let reconnected, let reply):
+                    reply(rebuild(ids: ids, reconnected: reconnected))
                     heal = false // a refresh IS the heal
                 case .set(let id, let hardware, let logical, let generation):
                     pending[id] = (hardware, logical, generation, 0, nil)
@@ -180,13 +195,24 @@ final class DDCWorker {
         }
     }
 
-    private func rebuild(ids: [CGDirectDisplayID]) -> [CGDirectDisplayID: Float?] {
+    private func rebuild(ids: [CGDirectDisplayID],
+                         reconnected: Set<CGDirectDisplayID> = []) -> [CGDirectDisplayID: Float?] {
         monitors.removeAll()
+        // Unplugged, or plugged in again: a display gets a fresh look.
+        // A quick unplug and replug keeps its id, so it comes through as
+        // `reconnected` instead; either way it is a new connection.
+        silent.formIntersection(ids)
+        silent.subtract(reconnected)
+        answered.subtract(reconnected)
+        strikes = strikes.filter { ids.contains($0.key) && !reconnected.contains($0.key) }
         var out: [CGDirectDisplayID: Float?] = [:]
         for service in DDCService.enumerate(displayIDs: ids) {
-            if let reading = readWithRetries(service) {
-                out[service.displayID] = Float(reading.value) / Float(reading.max)
-                monitors[service.displayID] = (service, reading.max)
+            let id = service.displayID
+            if !silent.contains(id), let reading = readWithRetries(service) {
+                answered.insert(id)
+                strikes[id] = nil
+                out[id] = Float(reading.value) / Float(reading.max)
+                monitors[id] = (service, reading.max)
             } else {
                 out[service.displayID] = Float?.none
                 monitors[service.displayID] = (service, 100)
@@ -196,16 +222,35 @@ final class DDCWorker {
     }
 
     private func readWithRetries(_ service: DDCService) -> (value: UInt16, max: UInt16)? {
+        // Never touch a silent display's bus, from any caller.
+        if silent.contains(service.displayID) { return nil }
         for attempt in 0..<4 {
             if attempt > 0 { usleep(30_000) }
+            let started = Self.now()
             if let reading = service.getVCP(DDCService.brightnessVCP) { return reading }
+            // A good read takes well under a tenth of a second. One that took
+            // seconds to fail is a stalled bus: the next try stalls too, so stop,
+            // and stop asking a display that has never answered at all.
+            if Self.now() - started > 1 {
+                let id = service.displayID
+                if !answered.contains(id) {
+                    strikes[id, default: 0] += 1
+                    if strikes[id, default: 0] >= 2 {
+                        silent.insert(id)
+                        Log.note("ddc: display \(id) stalls and never answers; using software dimming")
+                    }
+                }
+                return nil
+            }
         }
         return nil
     }
 
     private func apply(id: CGDirectDisplayID, value: Float,
                        generation: UInt64) -> (ok: Bool, observed: Float?) {
-        guard let (service, maxValue) = monitors[id] else { return (false, nil) }
+        // A silent display's bus stalls for seconds a frame; writing to it would
+        // hold up every other display behind it for nothing.
+        guard !silent.contains(id), let (service, maxValue) = monitors[id] else { return (false, nil) }
         let raw = UInt16((min(max(value, 0), 1) * Float(maxValue)).rounded())
         var observed: Float?
         for attempt in 0..<3 {

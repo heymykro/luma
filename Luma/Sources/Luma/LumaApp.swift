@@ -52,6 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var animatedMode = TrayIcon.Mode.sun
     private var targetRays: Float = 6
     private var sunrising = false
+    /// Set while the panel is due to drop open after a launch by hand; any
+    /// earlier open or close of the panel cancels it.
+    private var presentOnLaunch = false
+    /// The earliest the launch panel may drop: just after the sunrise starts.
+    private var launchOpenNotBefore = Date()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -81,6 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         store = Store()
         controller = BrightnessController(store: store, ddc: DDCWorker())
         hud = HUDController(store: store, controller: controller)
+        hud.showDimSetting = { [weak self] in
+            self?.model.requestedSettingsPage = "displays"
+            self?.model.spotlightSetting = "subZero"
+            self?.showSettings()
+        }
         model = AppModel(store: store, controller: controller)
         panelModel = model
         installStatusItem()
@@ -93,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             guard let self else { return }
             self.model.refresh()
             self.refreshIcon()
+            if self.presentOnLaunch, !self.store.displays.get().isEmpty { self.presentLaunchPanel() }
             if let command = self.pendingCommand, !self.store.displays.get().isEmpty {
                 self.pendingCommand = nil
                 if self.store.settings.get().automationEnabled { self.run(command) }
@@ -117,9 +128,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // Warmth: paint now, then follow the schedule's fade minute by minute.
         // `.common` so the tick still lands while a slider is being dragged.
         let launch = store.settings.get()
-        if launch.warmthSchedule == .sun {
-            LocationOnce.shared.request { [weak self] in self?.model.applyWarmth() }
-        }
         if launch.reduceDither { Dither.set(enabled: false) }
         model.applyWarmth(force: true)
         let warmthTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
@@ -179,9 +187,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // their build is stale. One quiet check a day; silent unless there's news.
         Updater.startPeriodicChecks()
 
-        // First light: the sun rises in the menu bar.
-        if !store.settings.get().hasOnboarded {
+        // First light. Opened by hand (Finder, Spotlight, the Dock), the sun rises
+        // in the menu bar and then the panel drops, so it is plain Luma is running.
+        // Started at login, or by a luma:// link, it stays quiet. The very first
+        // run always gets the sunrise.
+        let byHand = !LaunchAtLogin.startedByLogin(event: NSAppleEventManager.shared().currentAppleEvent)
+        if byHand || !store.settings.get().hasOnboarded {
             sunrise()
+        }
+        if byHand, pendingCommand == nil {
+            // The panel drops with a greeting while the sun rises in the menu bar;
+            // the greeting lifts away and the rows rise in.
+            // It waits for the first display scan, so it opens at its final height; a
+            // slow or silent monitor still gets the panel after 1.5 s.
+            presentOnLaunch = true
+            launchOpenNotBefore = Date().addingTimeInterval(0.3)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.presentLaunchPanel(force: true)
+            }
         }
 
         // Hot-reload: apply hand-edits to settings.json live (config as API).
@@ -288,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     @objc func showSettings() {
+        presentOnLaunch = false
         statusPanel.close()
         model.refresh()
         model.launchAtLogin = LaunchAtLogin.isEnabled
@@ -311,11 +335,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         panelTimer = timer
     }
 
+    /// Drop the panel with the greeting, once: when the displays are known (or
+    /// `force`, after the wait), never before `launchOpenNotBefore`.
+    private func presentLaunchPanel(force: Bool = false) {
+        guard presentOnLaunch, force || !store.displays.get().isEmpty else { return }
+        let wait = launchOpenNotBefore.timeIntervalSinceNow
+        if wait > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.presentLaunchPanel(force: force) }
+            return
+        }
+        model.greeting = Greeting.now()
+        openControls()   // togglePanel clears presentOnLaunch, so this runs once
+        DispatchQueue.main.asyncAfter(deadline: .now() + Greeting.hold) { [weak self] in
+            guard let self, self.model.greeting != nil else { return }
+            withAnimation(.easeInOut(duration: 0.45)) { self.model.greeting = nil }
+        }
+    }
+
     func panelDidClose() {
         panelTimer?.invalidate()
         panelTimer = nil
+        // Closed while greeting: the welcome note was never on screen, so it stays
+        // for next time, and the next open is the plain panel.
+        let wasGreeting = model?.greeting != nil
+        model?.greeting = nil
         // The welcome note is retired here, while the panel is off screen.
-        if let model, model.axTrusted, !model.settings.hasOnboarded {
+        if let model, !wasGreeting, model.axTrusted, !model.settings.hasOnboarded {
             model.updateSettings { $0.hasOnboarded = true }
         }
     }
@@ -400,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func showQuickActions(relativeTo button: NSStatusBarButton) {
+        presentOnLaunch = false
         statusPanel.close()
         statusItem.menu = quickActionsMenu()
         button.performClick(nil)
@@ -407,6 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func togglePanel(relativeTo button: NSStatusBarButton) {
+        presentOnLaunch = false
         if statusPanel.isVisible { statusPanel.close(); return }
         controller.refreshAppleLevels()
         controller.scheduleRescan()

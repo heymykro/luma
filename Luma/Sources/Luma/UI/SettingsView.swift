@@ -158,6 +158,7 @@ struct SettingsView: View {
             // to scroll and no bar: one that comes and goes takes its width
             // out of the page each time, shifting everything. A page too tall
             // for the screen does scroll, and then the bar is there to say so.
+            ScrollViewReader { scroller in
             ScrollView(showsIndicators: heightSink.scrolls) {
                 // One page leaves as the next arrives, each with a short fade
                 // and a nudge in the direction of travel. A ZStack so the two
@@ -180,6 +181,11 @@ struct SettingsView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 16)
                 .countsTowardColumnHeight()
+            }
+            .onChange(of: glowing) { on in
+                guard on, let id = model.spotlightSetting ?? glowID else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { scroller.scrollTo(id, anchor: .center) }
+            }
             }
         }
         .frame(width: Self.width)
@@ -221,15 +227,11 @@ struct SettingsView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The schedule to return to when the switch goes back on.
-    @AppStorage("lastWarmthSchedule") private var lastSchedule = WarmthSchedule.sun.rawValue
-
     /// Turning the schedule on also switches warmth on: a schedule that is
     /// armed but does nothing because warmth is off is the confusing case.
     private func setScheduled(_ on: Bool) {
         if on {
-            let kind = WarmthSchedule(rawValue: lastSchedule).flatMap { $0 == .always ? nil : $0 } ?? .sun
-            model.setWarmthSchedule(kind)
+            model.setWarmthSchedule(.custom)
             if !model.settings.warmthOn { model.setWarmthOn(true) }
         } else {
             model.setWarmthSchedule(.always)
@@ -241,7 +243,15 @@ struct SettingsView: View {
         guard let raw = model.requestedSettingsPage, let requested = Page(rawValue: raw) else { return }
         page = requested
         model.requestedSettingsPage = nil
+        // Point at one setting once the page has arrived, then let it go.
+        guard let id = model.spotlightSetting else { return }
+        model.spotlightSetting = nil
+        glowID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { glowing = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { glowing = false }
     }
+    @State private var glowID: String?
+    @State private var glowing = false
 
     // MARK: - General
 
@@ -314,6 +324,8 @@ struct SettingsView: View {
                        icon: "moon") {
                 toggle("Dim below the minimum", Binding(get: { model.settings.subZero }, set: model.setSubZero))
             }
+            .spotlight(glowing && glowID == "subZero")
+            .id("subZero")
             Divider()
             SettingRow(title: "Flicker-free built-in display",
                        caption: "Holds the display at its full brightness setting and dims in software instead. May use more battery.",
@@ -354,8 +366,7 @@ struct SettingsView: View {
     // MARK: - Warmth
 
     @ViewBuilder var warmth: some View {
-        let schedule = model.settings.warmthSchedule
-        let scheduled = schedule != .always
+        let scheduled = model.settings.warmthSchedule != .always
         SettingsGroup(title: "Schedule") {
             // One plain switch for "is there a schedule at all". Off means
             // warmth simply follows its own switch; on means time decides.
@@ -368,30 +379,20 @@ struct SettingsView: View {
             }
             if scheduled {
                 Divider()
-                ChoiceRow(title: "Warm the screen",
-                          options: [(WarmthSchedule.sun, "Sunset to sunrise"), (WarmthSchedule.custom, "Custom times")],
-                          selection: Binding(get: { schedule }, set: {
-                              lastSchedule = $0.rawValue
-                              model.setWarmthSchedule($0)
-                          }))
                 // The day, warm where warmth is on, with the engine's own fade.
                 DayTimeline(window: model.warmWindow(model.settings), now: Self.minuteNow())
-                if schedule == .sun, !model.hasSunTimes {
-                    Text("\(model.scheduleLine).")
-                        .lumaCaption()
-                        .fixedSize(horizontal: false, vertical: true)
+                Divider()
+                SettingRow(title: "Warm from") {
+                    DatePicker("Warm from", selection: time(\.warmFrom), displayedComponents: .hourAndMinute)
+                        .labelsHidden()
                 }
-                if schedule == .custom {
-                    Divider()
-                    SettingRow(title: "Warm from") {
-                        DatePicker("Warm from", selection: time(\.warmFrom), displayedComponents: .hourAndMinute)
-                            .labelsHidden()
-                    }
-                    Divider()
-                    SettingRow(title: "Back to neutral") {
-                        DatePicker("Back to neutral", selection: time(\.warmTo), displayedComponents: .hourAndMinute)
-                            .labelsHidden()
-                    }
+                Divider()
+                SettingRow(title: "Back to neutral",
+                           caption: model.settings.warmFrom == model.settings.warmTo
+                               ? "Same as the start time, so warmth never comes on by schedule."
+                               : nil) {
+                    DatePicker("Back to neutral", selection: time(\.warmTo), displayedComponents: .hourAndMinute)
+                        .labelsHidden()
                 }
             }
         }

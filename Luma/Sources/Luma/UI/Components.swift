@@ -305,6 +305,34 @@ struct SettingRow<Control: View>: View {
     }
 }
 
+extension View {
+    /// A soft accent ring around a row, to show where a setting is. It breathes
+    /// twice, then fades when `on` goes false. Reduce Motion: a steady ring.
+    func spotlight(_ on: Bool) -> some View { modifier(Spotlight(on: on)) }
+}
+
+private struct Spotlight: ViewModifier {
+    let on: Bool
+    @Environment(\.lumaAccent) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var breathe = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        content
+            .background(shape.fill(accent.opacity(on ? 0.12 : 0)).padding(-6))
+            .overlay(shape.strokeBorder(accent.opacity(on ? (breathe ? 0.95 : 0.55) : 0), lineWidth: 1.5)
+                .shadow(color: accent.opacity(on ? (breathe ? 0.7 : 0.3) : 0), radius: breathe ? 10 : 5)
+                .padding(-6))
+            .animation(.easeOut(duration: 0.4), value: on)
+            .onChange(of: on) { now in
+                guard now, !reduceMotion else { breathe = false; return }
+                withAnimation(.easeInOut(duration: 0.6).repeatCount(4, autoreverses: true)) { breathe = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { breathe = false }
+            }
+    }
+}
+
 /// A setting whose choices need the full width: title above, chips below.
 struct ChoiceRow<Value: Hashable>: View {
     let title: String
@@ -429,7 +457,9 @@ struct DayTimeline: View {
             HStack {
                 Text("00:00")
                 Spacer()
-                if let window {
+                if let window, window.from == window.to {
+                    Text("Never warm")
+                } else if let window {
                     Text("Warm \(Self.clock(window.from)) to \(Self.clock(window.to))")
                 } else {
                     Text("Warm all day")
@@ -440,7 +470,7 @@ struct DayTimeline: View {
             .font(.caption).monospacedDigit().foregroundStyle(Color.primary.opacity(0.72))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(window.map { "Warm from \(Self.clock($0.from)) to \(Self.clock($0.to))" } ?? "Warm all day")
+        .accessibilityLabel(window.map { $0.from == $0.to ? "Never warm" : "Warm from \(Self.clock($0.from)) to \(Self.clock($0.to))" } ?? "Warm all day")
     }
 
     static func clock(_ minutes: Int) -> String { String(format: "%02d:%02d", minutes / 60, minutes % 60) }

@@ -13,6 +13,17 @@ struct PopoverView: View {
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
+        // Opened by hand, the panel drops at its full size with a greeting over
+        // it; the greeting lifts away and the rows rise in. The height never changes.
+        panel.overlay {
+            if let greeting = model.greeting {
+                GreetingCard(words: greeting)
+                    .transition(.modifier(active: LiftAway(k: 1), identity: LiftAway(k: 0)))
+            }
+        }
+    }
+
+    private var panel: some View {
         // The panel is sized to its content, so normally there is no bar: one
         // that comes and goes would take its width out of the sliders. Only
         // when the content is taller than the screen allows does it scroll,
@@ -23,33 +34,39 @@ struct PopoverView: View {
                 // closer to the first card than the sections sit to each other.
                 PanelHeader(model: model, openSettings: openSettings, close: close)
                     .padding(.bottom, -8)
+                    .modifier(RiseIn(order: 0, hidden: model.greeting != nil))
 
-                if !model.axTrusted {
-                    notice("Enable brightness keys",
-                           "Allow Accessibility access to use your keyboard. Sliders work without it.") {
-                        Button("Grant Access…") {
-                            if !Accessibility.prompt() { Accessibility.openSystemSettings() }
+                Group {
+                    if !model.axTrusted {
+                        notice("Enable brightness keys",
+                               "Allow Accessibility access to use your keyboard. Sliders work without it.") {
+                            Button("Grant Access…") {
+                                if !Accessibility.prompt() { Accessibility.openSystemSettings() }
+                            }
+                        }
+                    } else if !model.settings.hasOnboarded {
+                        // Dismissing closes the panel; the flag is committed once
+                        // it is off screen, so the height never changes under the
+                        // pointer.
+                        notice("Brightness and warmth for every display.",
+                               "Drag a slider or use your brightness keys. Schedules and display health are in Settings.") {
+                            Button("Got it", action: close)
                         }
                     }
-                } else if !model.settings.hasOnboarded {
-                    // Dismissing closes the panel; the flag is committed once
-                    // it is off screen, so the height never changes under the
-                    // pointer.
-                    notice("Brightness and warmth for every display.",
-                           "Drag a slider or use your brightness keys. Schedules and display health are in Settings.") {
-                        Button("Got it", action: close)
-                    }
                 }
+                .modifier(RiseIn(order: 1, hidden: model.greeting != nil))
 
                 // Brightness first: it is what the panel is opened for, and
                 // the row that speaks for every display or any one of them.
                 BrightnessControls(model: model, openSettings: openSettings)
+                    .modifier(RiseIn(order: 1, hidden: model.greeting != nil))
 
                 // Warmth last, with its presets directly beneath it.
                 VStack(alignment: .leading, spacing: 8) {
                     WarmthControls(model: model)
                     PresetBars(model: model)
                 }
+                .modifier(RiseIn(order: 2, hidden: model.greeting != nil))
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -112,6 +129,7 @@ struct BrightnessControls: View {
     @ObservedObject var model: AppModel
     let openSettings: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Dark to light along the track, in a plain neutral: the bar itself
     /// brightens as the level rises. It does not follow warmth.
@@ -123,18 +141,23 @@ struct BrightnessControls: View {
 
     var body: some View {
         let displays = model.active
+        // One structure for any number of displays, so a display plugged in or
+        // out while the panel is open fades its row in or out, and the rows
+        // already there keep their place instead of the whole card redrawing.
         VStack(alignment: .leading, spacing: 12) {
             if displays.isEmpty {
                 // Still scanning, or every display is excluded or unsupported.
                 emptyRow
-            } else if displays.count == 1 {
-                row(displays[0])
-            } else {
-                master
-                Divider()
-                ForEach(displays) { row($0) }
+            }
+            if displays.count > 1 {
+                master.transition(.opacity)
+                Divider().transition(.opacity)
+            }
+            ForEach(displays) {
+                row($0).transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: displays.map(\.id))
         .lumaCard()
         // The card reaches a little past the content edge, as system groups do.
         .padding(.horizontal, -6)
