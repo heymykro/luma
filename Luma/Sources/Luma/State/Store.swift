@@ -34,6 +34,8 @@ final class Store: @unchecked Sendable {
     let menuBarStrip = Locked<CGFloat>(28)
     let legacyFKeys: Locked<Bool>
     let flipMask: Locked<UInt64>
+    /// Held with the brightness keys for warmth (see `Settings.warmthMask`).
+    let warmthMask: Locked<UInt64>
 
     /// Last user-set brightness per display UUID plus its coordinate space;
     /// restored when a DDC display reconnects (they reset on power-cycle).
@@ -58,6 +60,7 @@ final class Store: @unchecked Sendable {
         persistedSettings = Locked(loaded)
         legacyFKeys = Locked(loaded.legacyFKeys)
         flipMask = Locked(loaded.flipModifier.mask)
+        warmthMask = Locked(loaded.warmthMask)
         var entries = ConfigFiles.loadSavedLevels() ?? [:]
         var migrated = false
         let legacySpace: SavedLevelSpace = loaded.subZero ? .subZero : .hardware
@@ -86,6 +89,7 @@ final class Store: @unchecked Sendable {
     func updateSettings(_ new: Settings) {
         legacyFKeys.set(new.legacyFKeys)
         flipMask.set(new.flipModifier.mask)
+        warmthMask.set(new.warmthMask)
         settings.set(new)
         scheduleSettingsSave()
         displays.withLock { list in

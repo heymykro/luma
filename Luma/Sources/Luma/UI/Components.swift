@@ -202,6 +202,8 @@ struct ChoiceChips<Value: Hashable>: View {
     var icon: ((Value) -> String)?
     /// Tint the chosen segment in Luma's accent instead of a neutral grey.
     var tinted = false
+    /// What VoiceOver says for an option, when its title is symbols.
+    var spoken: ((Value) -> String)?
     @Environment(\.lumaAccent) private var accent
     @Environment(\.lumaHueLoss) private var hueLoss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -249,6 +251,7 @@ struct ChoiceChips<Value: Hashable>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityLabel(spoken?(option.value) ?? option.title)
             }
         }
         .padding(2)
@@ -339,11 +342,12 @@ struct ChoiceRow<Value: Hashable>: View {
     var caption: String?
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
+    var spoken: ((Value) -> String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.body)
-            ChoiceChips(options: options, selection: $selection, label: title)
+            ChoiceChips(options: options, selection: $selection, label: title, spoken: spoken)
             if let caption {
                 Text(caption).lumaCaption()
                     .fixedSize(horizontal: false, vertical: true)

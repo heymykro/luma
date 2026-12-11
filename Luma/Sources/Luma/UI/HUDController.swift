@@ -7,10 +7,15 @@ final class HUDController {
     fileprivate final class Model: ObservableObject {
         @Published var value: Float = 0.5
         @Published var position: HUDPosition = .top
+        /// Showing warmth (the brightness keys with the warmth modifier) rather than brightness.
+        @Published var warmth = false
     }
     private var lastValue: Float = -1
     /// Opens Settings at Dim below the minimum. Set by the app.
     var showDimSetting: (() -> Void)?
+    /// Sets warmth from a drag on the pill while it shows warmth; returns the
+    /// level set. Set by the app.
+    var setWarmth: ((Float) -> Float)?
 
     /// The NSScreen backing a CGDirectDisplayID.
     private static func screen(for id: CGDirectDisplayID) -> NSScreen? {
@@ -82,9 +87,25 @@ final class HUDController {
         hint?.keepAlive()
         defer { if wantsDarker { offerDimBelowMinimum(position: position) } }
         lastValue = value
+        // A drag on the pill owns what it shows until the drag ends.
+        guard !(dragging && model.warmth) else { return }
+        model.warmth = false
         model.value = value
-        model.position = position
+        place(at: position)
+    }
 
+    /// Show/refresh the pill with warmth, for the brightness keys pressed with
+    /// the warmth modifier. Main thread.
+    func showWarmth(level: Float) {
+        let position = store.settings.get().hudPosition
+        guard !(dragging && !model.warmth) else { return }
+        model.warmth = true
+        model.value = level
+        place(at: position)
+    }
+
+    private func place(at position: HUDPosition) {
+        model.position = position
         if let id = DisplayManager.displayUnderMouse() {
             let screen = Self.screen(for: id)
             let bounds = DisplayManager.bounds(id)
@@ -173,6 +194,10 @@ final class HUDController {
     }
 
     private func setBrightnessFromHUD(_ target: Float) {
+        if model.warmth {
+            if let applied = setWarmth?(target) { model.value = applied }
+            return
+        }
         guard !store.paused.get() else { return }
         let delta = target - model.value
         guard abs(delta) > 0.0001,
@@ -236,13 +261,14 @@ private struct HUDView: View {
     }
 
     private var horizontal: Bool { model.position == .top || model.position == .topRight }
+    private var icon: String { model.warmth ? "sun.horizon.fill" : "sun.max.fill" }
     private var foreground: Color { .primary }
 
     var body: some View {
         Group {
             if horizontal {
                 HStack(spacing: 12) {
-                    sun("sun.max.fill", size: 15)
+                    sun(icon, size: 15)
                     gauge(vertical: false)
                     Text("\(percent)")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -257,7 +283,7 @@ private struct HUDView: View {
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         .foregroundStyle(foreground)
                     gauge(vertical: true)
-                    sun("sun.max.fill", size: 15)
+                    sun(icon, size: 15)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 15)
@@ -276,7 +302,7 @@ private struct HUDView: View {
         }
         .gesture(dragGesture)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Brightness")
+        .accessibilityLabel(model.warmth ? "Warmth" : "Brightness")
         .accessibilityValue("\(percent) percent")
         .accessibilityHint(horizontal ? "Drag left or right to adjust" : "Drag up or down to adjust")
         .accessibilityAdjustableAction { direction in

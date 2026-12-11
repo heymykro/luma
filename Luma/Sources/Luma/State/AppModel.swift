@@ -201,7 +201,8 @@ final class AppModel: ObservableObject {
             $0.warmthOn = on
             // Dragging to the off end leaves a level too faint to see behind;
             // switching back on should warm the screen, not appear to do nothing.
-            if on, $0.warmth < 0.05 { $0.warmth = Warmth.level(kelvin: 3400) }
+            // (Under 0.1 covers the last key step down too, which leaves 1/16 behind.)
+            if on, $0.warmth < 0.1 { $0.warmth = Warmth.level(kelvin: 3400) }
         }
         holdUntil = nil
         applyWarmth(animated: true)
@@ -256,6 +257,26 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The level the warmth keys and the indicator work from: what's on the
+    /// screen, so with a schedule a press steps from where the fade is, not
+    /// from the slider's level (0 by day: cooler does nothing, warmer starts low).
+    var keyWarmth: Float { effectiveWarmth() }
+
+    /// The brightness keys with the warmth modifier, or the indicator dragged
+    /// while it shows warmth. Reaching 0 turns warmth off. Returns the level set.
+    @discardableResult
+    func setKeyWarmth(_ level: Float) -> Float {
+        let to = min(1, max(0, level))
+        guard to > 0.001 else {
+            // Only a screen that was warm turns off: a cooler press by day
+            // leaves the schedule alone.
+            if store.settings.get().warmthOn, keyWarmth > 0.001 { setWarmthOn(false) }
+            return 0
+        }
+        setWarmthLevel(to)
+        return to
+    }
+
     func applyPreset(_ preset: Warmth.Preset) {
         if preset.level == 0 {
             setWarmthOn(false)
@@ -301,7 +322,17 @@ final class AppModel: ObservableObject {
 
     func setPresetHotkeys(_ on: Bool) {
         updateSettings { $0.presetHotkeys = on }
-        hotkeys?.setEnabled(on)
+        applyPresetHotkeys(settings)
+    }
+
+    func setPresetModifiers(_ modifiers: PresetModifiers) {
+        updateSettings { $0.presetModifiers = modifiers }
+        applyPresetHotkeys(settings)
+    }
+
+    /// Re-registers the preset shortcuts to match `s`.
+    func applyPresetHotkeys(_ s: Settings) {
+        hotkeys?.setEnabled(s.presetHotkeys, modifiers: s.presetModifiers)
     }
 
     func setReduceDither(_ on: Bool) {

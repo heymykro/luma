@@ -489,13 +489,50 @@ final class LumaTests: XCTestCase {
         XCTAssertFalse(old.warmthOn)
         XCTAssertEqual(old.warmthSchedule, .always)
         XCTAssertFalse(old.flickerFree)
-        XCTAssertTrue(old.presetHotkeys)
+        XCTAssertFalse(old.presetHotkeys)
+        XCTAssertEqual(old.presetModifiers, .controlOption)
         let odd = try JSONDecoder().decode(Settings.self, from: Data(
             #"{"warmth":7,"warmFrom":-30,"warmTo":1500,"warmthSchedule":"lunar"}"#.utf8))
         XCTAssertEqual(odd.warmth, 1)
         XCTAssertEqual(odd.warmFrom, 1410)
         XCTAssertEqual(odd.warmTo, 60)
         XCTAssertEqual(odd.warmthSchedule, .always)
+    }
+
+    func testPresetShortcutsKeepTheirSettingAndKeys() throws {
+        // A 0.3.0 file that saved the shortcuts on keeps them on; an unknown
+        // pair from a newer Luma falls back to ⌃⌥ without losing the rest.
+        let saved = try JSONDecoder().decode(Settings.self, from: Data(
+            #"{"presetHotkeys":true,"presetModifiers":"hyper","subZero":true}"#.utf8))
+        XCTAssertTrue(saved.presetHotkeys)
+        XCTAssertEqual(saved.presetModifiers, .controlOption)
+        XCTAssertTrue(saved.subZero)
+        var s = Settings()
+        s.presetModifiers = .optionCommand
+        let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back.presetModifiers, .optionCommand)
+
+        XCTAssertEqual(Set(PresetModifiers.allCases.map(\.symbols)).count, PresetModifiers.allCases.count)
+        XCTAssertEqual(Set(PresetModifiers.allCases.map(\.carbonMask)).count, PresetModifiers.allCases.count)
+    }
+
+    func testWarmthKeysUseTheirOwnModifier() throws {
+        let fresh = Settings()
+        XCTAssertEqual(fresh.warmthModifier, .control)
+        XCTAssertEqual(fresh.warmthMask, CGEventFlags.maskControl.rawValue)
+        // Missing from an older file: on, with Control. Unknown: the same.
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"warmthModifier":"fn"}"#.utf8))
+        XCTAssertEqual(old.warmthModifier, .control)
+        var s = Settings()
+        s.warmthModifier = .off
+        XCTAssertEqual(s.warmthMask, 0)
+        // The same key as the flip modifier keeps its flip meaning only.
+        s.warmthModifier = .option
+        s.flipModifier = .option
+        XCTAssertEqual(s.warmthMask, 0)
+        s.flipModifier = .command
+        XCTAssertEqual(s.warmthMask, CGEventFlags.maskAlternate.rawValue)
+        XCTAssertEqual(WarmthModifier.allCases.compactMap(\.modifier).count, FlipModifier.allCases.count)
     }
 
     func testFloorWatchOffersDarkerOnlyOnAClearWish() {

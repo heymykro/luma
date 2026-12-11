@@ -7,6 +7,25 @@ and Luma uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
+_Warmth on the brightness keys, and preset shortcuts that stay out of your way. 0.3.0 switched ⌃⌥1–5 on for everyone, which could clash with shortcuts you already use in other apps. 0.3.1 leaves them off until you turn them on, and lets you pick other keys. Nothing new is taken over: warmth on the brightness keys uses keys Luma already handles._
+
+### Updating from 0.3.0
+
+- Quit Luma, drag the new Luma to Applications, and allow it once under System Settings → Privacy & Security → Open Anyway.
+- Grant Accessibility again. Each release is a new build to macOS, so the old permission doesn't carry over even though it may still look switched on. Remove the old Luma entry under Privacy & Security → Accessibility, then click Grant Access in Luma's panel. If the brightness keys still don't respond, quit Luma and open it again.
+- If you used ⌃⌥1–5, turn the preset shortcuts back on in Settings → Warmth, under Presets.
+
+### Added
+
+- **Warmth on the brightness keys**: hold ⌃ and press brightness up to warm the screen, or brightness down to cool it. The on-screen indicator shows warmth while you do, and you can drag it too. Pick another key, or turn it off, in Settings → General, under Brightness keys.
+
+### Changed
+
+- **Warmth preset shortcuts are off until you turn them on**, in Settings → Warmth, under Presets. The change is there to keep Luma easy to live with: global shortcuts on by default can quietly take a combination you already use in another app. If you used them in 0.3.0, check they're still on there.
+- **Pick the keys for them**: ⌃⌥1–5 to start with, or ⌃⇧, ⌥⇧, ⌃⌘ or ⌥⌘ with 1–5, if another app already uses ⌃⌥ with a number. Brightness keys work as before.
+
 ## [0.3.0] - 2026-12-12
 
 _Luma's own warmth for cutting blue light at night, a simpler panel and a new Settings window. Still a beta: Apple Silicon only, not notarized, and DDC monitors vary. Also carries the hardening prepared as 0.2.0-beta.3, which was never published._

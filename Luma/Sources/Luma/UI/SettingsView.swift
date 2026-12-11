@@ -289,6 +289,15 @@ struct SettingsView: View {
                       options: FlipModifier.allCases.map { ($0, "\($0.symbol) \($0.rawValue.capitalized)") },
                       selection: setting(\.flipModifier))
             Divider()
+            ChoiceRow(title: "Hold to change warmth",
+                      caption: warmthKeysCaption,
+                      // The key that adjusts the other way can't also mean warmth, so it isn't
+                      // offered (unless it's already chosen, so the choice still shows).
+                      options: WarmthModifier.allCases
+                          .filter { $0.modifier != model.settings.flipModifier || $0 == model.settings.warmthModifier }
+                          .map { ($0, $0.modifier.map { "\($0.symbol) \($0.rawValue.capitalized)" } ?? "Off") },
+                      selection: setting(\.warmthModifier))
+            Divider()
             SettingRow(title: "F14 and F15 as brightness keys", icon: "keyboard") {
                 toggle("F14 and F15 as brightness keys", setting(\.legacyFKeys))
             }
@@ -397,11 +406,23 @@ struct SettingsView: View {
             }
         }
         SettingsGroup(title: "Presets") {
-            SettingRow(title: "⌃⌥1–5 switch presets",
-                       caption: "From any app, in this order.", icon: "command") {
-                toggle("⌃⌥1–5 switch presets",
+            let keys = model.settings.presetModifiers
+            SettingRow(title: "\(keys.symbols)1–5 switch presets",
+                       caption: model.settings.presetHotkeys
+                           ? "From any app, in this order. If another app uses these keys, pick others."
+                           : "Off, so other apps can use these keys.",
+                       icon: "command") {
+                toggle("Preset shortcuts",
                        Binding(get: { model.settings.presetHotkeys }, set: model.setPresetHotkeys))
             }
+            Divider()
+            ChoiceRow(title: "Shortcut keys",
+                      options: PresetModifiers.allCases.map { ($0, "\($0.symbols)1–5") },
+                      selection: Binding(get: { keys }, set: model.setPresetModifiers),
+                      spoken: { "\($0.spoken) 1 to 5" })
+                .disabled(!model.settings.presetHotkeys)
+                .opacity(model.settings.presetHotkeys ? 1 : 0.5)
+            Divider()
             HStack(alignment: .top, spacing: 6) {
                 ForEach(Array(Warmth.presets.enumerated()), id: \.element.id) { index, preset in
                     Button { model.applyPreset(preset) } label: {
@@ -491,6 +512,16 @@ struct SettingsView: View {
     ]
 
     // MARK: - Pieces
+
+    /// Under "Hold to change warmth": what the keys do, or why they don't.
+    private var warmthKeysCaption: String {
+        let s = model.settings
+        guard let m = s.warmthModifier.modifier else { return "The brightness keys only change brightness." }
+        guard m != s.flipModifier else {
+            return "\(m.symbol) already adjusts the other way. Pick another key for warmth."
+        }
+        return "\(m.symbol) with brightness up warms the screen; with brightness down, cools it."
+    }
 
     private func toggle(_ label: String, _ binding: Binding<Bool>) -> some View {
         // The switch style is set once, on the window's root view.

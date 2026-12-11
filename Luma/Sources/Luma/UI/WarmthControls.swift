@@ -95,7 +95,7 @@ struct PresetBars: View {
                         .padding(.top, -4).padding(.bottom, -8).padding(.horizontal, -3)
                 }
                 .buttonStyle(.plain)
-                .help(s.presetHotkeys ? "\(preset.name) · ⌃⌥\(index + 1)" : preset.name)
+                .help(s.presetHotkeys ? "\(preset.name) · \(s.presetModifiers.symbols)\(index + 1)" : preset.name)
                 .accessibilityLabel("\(preset.name) warmth")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }

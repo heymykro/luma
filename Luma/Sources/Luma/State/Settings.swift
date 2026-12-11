@@ -6,6 +6,43 @@ enum KeyMode: String, Codable, CaseIterable {
     case underMouse = "under-mouse"
 }
 
+/// The modifier keys held with 1–5 for the warmth preset shortcuts. A choice
+/// of a few pairs rather than a recorder: it moves all five off a combination
+/// another app uses, and keeps them on matching keys.
+enum PresetModifiers: String, Codable, CaseIterable {
+    case controlOption, controlShift, optionShift, controlCommand, optionCommand
+
+    /// In the order macOS writes modifiers: ⌃ ⌥ ⇧ ⌘.
+    var symbols: String {
+        switch self {
+        case .controlOption: return "⌃⌥"
+        case .controlShift: return "⌃⇧"
+        case .optionShift: return "⌥⇧"
+        case .controlCommand: return "⌃⌘"
+        case .optionCommand: return "⌥⌘"
+        }
+    }
+
+    /// For VoiceOver, which doesn't reliably say the modifier glyphs.
+    var spoken: String {
+        switch self {
+        case .controlOption: return "Control Option"
+        case .controlShift: return "Control Shift"
+        case .optionShift: return "Option Shift"
+        case .controlCommand: return "Control Command"
+        case .optionCommand: return "Option Command"
+        }
+    }
+}
+
+/// Held with the brightness keys to make the screen warmer or cooler instead
+/// of brighter or dimmer.
+enum WarmthModifier: String, Codable, CaseIterable {
+    case off, control, command, shift, option
+
+    var modifier: FlipModifier? { FlipModifier(rawValue: rawValue) }
+}
+
 enum FlipModifier: String, Codable, CaseIterable {
     case option, control, shift, command
 
@@ -93,8 +130,22 @@ struct Settings: Codable, Equatable {
     var flickerFree: Bool = false
     /// Turn off temporal dithering on every display pipe.
     var reduceDither: Bool = false
-    /// ⌃⌥1–5 apply the warmth presets.
-    var presetHotkeys: Bool = true
+    /// 1–5 with `presetModifiers` (⌃⌥ to start with) apply the warmth presets.
+    /// Off until turned on in Settings, so they never take a combination
+    /// someone already uses elsewhere by surprise. A settings file that 0.3.0
+    /// saved keeps its value; one it never wrote this key to reads as off.
+    var presetHotkeys: Bool = false
+    var presetModifiers: PresetModifiers = .controlOption
+    /// ⌃ with the brightness keys changes warmth. Luma already owns those
+    /// keys, so this takes nothing away from other apps.
+    var warmthModifier: WarmthModifier = .control
+
+    /// The flag the key tap looks for, or 0 when off. Sharing the flip
+    /// modifier would make one key mean two things, so the flip keeps it.
+    var warmthMask: UInt64 {
+        guard let m = warmthModifier.modifier, m != flipModifier else { return 0 }
+        return m.mask
+    }
 
     // Tolerate missing fields from older versions of the file.
     init() {}
@@ -123,6 +174,8 @@ struct Settings: Codable, Equatable {
         flickerFree = (try? c.decode(Bool.self, forKey: .flickerFree)) ?? d.flickerFree
         reduceDither = (try? c.decode(Bool.self, forKey: .reduceDither)) ?? d.reduceDither
         presetHotkeys = (try? c.decode(Bool.self, forKey: .presetHotkeys)) ?? d.presetHotkeys
+        presetModifiers = (try? c.decode(PresetModifiers.self, forKey: .presetModifiers)) ?? d.presetModifiers
+        warmthModifier = (try? c.decode(WarmthModifier.self, forKey: .warmthModifier)) ?? d.warmthModifier
     }
 }
 

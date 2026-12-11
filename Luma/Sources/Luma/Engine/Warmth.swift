@@ -131,7 +131,7 @@ enum Warmth {
         var id: String { name }
     }
 
-    /// Also the ⌃⌥1–5 hotkeys, in this order.
+    /// Also the 1–5 preset shortcuts (⌃⌥ to start with), in this order.
     static let presets: [Preset] = [
         Preset(name: "Neutral", level: 0),
         Preset(name: "Golden", level: level(kelvin: 3400)),

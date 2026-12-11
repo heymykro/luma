@@ -60,6 +60,12 @@ final class KeyTap {
     var onTripped: (() -> Void)?
     /// Called on the main queue when Accessibility trust flips.
     var onAXChanged: ((Bool) -> Void)?
+    /// Called on the main queue with a warmth step, when a brightness key is
+    /// pressed with the warmth modifier held.
+    var onWarmthStep: ((Float) -> Void)?
+    /// Tap thread only: whether the held NX brightness key is changing warmth,
+    /// decided on its key-down so its repeats do the same.
+    private var nxWarmth = false
 
     // Steps accumulate here and drain on a serial queue, so bursts (fast
     // scrolls arrive per-pixel) coalesce into one net adjustment per pass.
@@ -334,6 +340,7 @@ final class KeyTap {
             default: direction = nil
             }
             if let up = direction {
+                if warmthHeld(event) { warm(up: up, quarter: quarterStep(event)); return nil }
                 return step(up: up, event: event, quarter: quarterStep(event))
             }
         }
@@ -355,8 +362,18 @@ final class KeyTap {
                     // their key-down, or a key-down without its key-up.
                     if data1 & 1 != 0 {
                         guard nxDownConsumed else { return Unmanaged.passUnretained(event) }
-                        _ = step(up: key == Self.nxKeyBrightnessUp, event: event,
-                                 quarter: quarterStep(event))
+                        if nxWarmth {
+                            warm(up: key == Self.nxKeyBrightnessUp, quarter: quarterStep(event))
+                        } else {
+                            _ = step(up: key == Self.nxKeyBrightnessUp, event: event,
+                                     quarter: quarterStep(event))
+                        }
+                        return nil
+                    }
+                    nxWarmth = warmthHeld(event)
+                    if nxWarmth {
+                        nxDownConsumed = true
+                        warm(up: key == Self.nxKeyBrightnessUp, quarter: quarterStep(event))
                         return nil
                     }
                     let result = step(up: key == Self.nxKeyBrightnessUp, event: event,
@@ -388,6 +405,25 @@ final class KeyTap {
 
     private func flipHeld(_ event: CGEvent) -> Bool {
         event.flags.rawValue & store.flipMask.get() != 0
+    }
+
+    /// Whether the warmth modifier is held. Option+Shift stays the macOS
+    /// fine brightness step even when the warmth key is one half of it, as it
+    /// does for the flip modifier in `step`.
+    private func warmthHeld(_ event: CGEvent) -> Bool {
+        let mask = store.warmthMask.get()
+        guard event.flags.rawValue & mask != 0 else { return false }
+        let fineMask = CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskShift.rawValue
+        return !(quarterStep(event) && mask & fineMask != 0)
+    }
+
+    /// A warmth step: up is more warmth, down is less, the way the slider
+    /// and the indicator's bar fill. Warmth lives on the main thread, so the
+    /// step goes there.
+    private func warm(up: Bool, quarter: Bool) {
+        let magnitude = quarter ? Self.step / 4 : Self.step
+        let delta = up ? magnitude : -magnitude
+        DispatchQueue.main.async { [weak self] in self?.onWarmthStep?(delta) }
     }
 
     /// macOS convention: Option+Shift moves brightness in 1/4 steps (finer).

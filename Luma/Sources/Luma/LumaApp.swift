@@ -145,8 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             guard let self, Warmth.presets.indices.contains(index) else { return }
             self.model.applyPreset(Warmth.presets[index])
         }
-        hotkeys.setEnabled(launch.presetHotkeys)
         model.hotkeys = hotkeys
+        model.applyPresetHotkeys(launch)
 
         // Hotplug: re-scan after topology settles (DDC handles go stale).
         hotplug = HotplugWatcher { [weak self] removed in
@@ -176,6 +176,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         // Brightness key interception (waits for the Accessibility grant).
         keyTap = KeyTap(store: store, controller: controller, hud: hud)
         keyTap.onAXChanged = { [weak self] trusted in self?.model.axTrusted = trusted }
+        // The brightness keys with the warmth modifier (⌃ to start with).
+        keyTap.onWarmthStep = { [weak self] delta in
+            guard let self else { return }
+            self.hud.showWarmth(level: self.model.setKeyWarmth(self.model.keyWarmth + delta))
+        }
+        hud.setWarmth = { [weak self] level in self?.model.setKeyWarmth(level) ?? 0 }
         keyTap.onTripped = { [weak self] in
             Log.note("key tap breaker tripped — keyboard control paused")
             self?.model.refresh()
@@ -228,8 +234,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 if disk.reduceDither != current.reduceDither {
                     Dither.set(enabled: !disk.reduceDither)
                 }
-                if disk.presetHotkeys != current.presetHotkeys {
-                    self.hotkeys.setEnabled(disk.presetHotkeys)
+                if disk.presetHotkeys != current.presetHotkeys || disk.presetModifiers != current.presetModifiers {
+                    self.model.applyPresetHotkeys(disk)
                 }
                 if disk.subZero != current.subZero {
                     var other = disk
@@ -486,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         allDisplays.submenu = levels
         menu.addItem(allDisplays)
 
-        // Warmth presets: the same five as ⌃⌥1–5.
+        // Warmth presets: the same five as the 1–5 preset shortcuts.
         let warmth = NSMenu()
         warmth.autoenablesItems = false
         for (index, preset) in Warmth.presets.enumerated() {
